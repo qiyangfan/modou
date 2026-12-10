@@ -37,17 +37,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
           enable-cache: true
+      # Python 包含 UI 资源，安装前需先生成构建产物。
+      - name: Build UI assets
+        run: npm ci --prefix ui && npm run build --prefix ui
       - run: uv sync --frozen
       # 本项目自身是可编辑安装，PyPI 上没有对应发布物，跳过只审计第三方依赖。
       - run: uv run pip-audit --skip-editable
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-      - run: npm ci --prefix ui
       - run: npm audit --prefix ui --audit-level=high
 
   # 锁定文件漏洞扫描：与包管理器审计互补，覆盖 Python/Node 锁文件的完整依赖图。
@@ -60,13 +62,16 @@ jobs:
           persist-credentials: false
       - name: osv-scanner
         run: |
+          set -euo pipefail
           VERSION=2.7.1
+          ASSET="osv-scanner_linux_amd64"
           BASE="https://github.com/google/osv-scanner/releases/download/v${VERSION}"
-          curl -sSfL "${BASE}/osv-scanner_SHA256SUMS" -o /tmp/osv.sha256
-          curl -sSfL "${BASE}/osv-scanner_linux_amd64" -o /tmp/osv-scanner
-          (cd /tmp && grep " osv-scanner_linux_amd64\$" osv.sha256 | sha256sum --check)
-          chmod +x /tmp/osv-scanner
-          /tmp/osv-scanner scan source -r .
+          # 产物须按官方资产名落盘：SHA256SUMS 按该名字登记，改名后校验会找不到文件。
+          curl -sSfL "${BASE}/${ASSET}" -o "/tmp/${ASSET}"
+          curl -sSfL "${BASE}/osv-scanner_SHA256SUMS" -o /tmp/osv-scanner.sha256
+          (cd /tmp && sha256sum -c <(grep "  ${ASSET}\$" osv-scanner.sha256))
+          install -m 0755 "/tmp/${ASSET}" /usr/local/bin/osv-scanner
+          osv-scanner scan source -r .
 
   # SBOM 与许可证合规：生成 CycloneDX 制品并留存，allowlist 之外（默认 deny-all）
   # 的许可证直接失败。开发期工具的无宽松替代豁免见 .grant.yaml。
@@ -78,15 +83,17 @@ jobs:
         with:
           persist-credentials: false
       # 许可证元数据只存在于已安装的包信息中，必须先装好依赖。
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.12"
           enable-cache: true
+      # Python 包含 UI 资源，安装前需先生成构建产物。
+      - name: Build UI assets
+        run: npm ci --prefix ui && npm run build --prefix ui
       - run: uv sync --frozen
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-      - run: npm ci --prefix ui
       - name: 安装 syft
         run: |
           set -euo pipefail
