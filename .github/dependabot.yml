@@ -12,3 +12,8 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      # codeql-action 的 init/analyze 必须同版本，拆分更新会让 CodeQL workflow 必败
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
