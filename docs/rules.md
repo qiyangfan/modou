@@ -28,7 +28,7 @@
 | COL.005 | info    | 列缺注释                       | CREATE TABLE 列无 COMMENT                                                                                 | 补业务含义注释              |
 | COL.013 | warning | TIMESTAMP 列无默认值           | TIMESTAMP 列无 DEFAULT                                                                                    | 严格模式插入会报错          |
 | DIS.001 | info    | 疑似多余 DISTINCT              | DISTINCT 作用于含 id 列或 *                                                                               | 含主键时无效果              |
-| FUN.001 | warning | WHERE 列上函数/运算            | 列被函数或算术包裹                                                                                        | 改写常量侧或 8.0+ 函数索引  |
+| FUN.001 | warning | 谓词列上函数/运算              | WHERE/HAVING/JOIN ON 中列被函数或算术包裹（同语句按列集合聚合）                                           | 改写常量侧或 8.0+ 函数索引  |
 | FUN.005 | info    | COUNT(col)                     | COUNT 非星号参数                                                                                          | 统计行数用 COUNT(*)         |
 | JOI.001 | warning | 逗号 JOIN 混用                 | 有 ON 的 JOIN 与无 ON 的 JOIN 并存                                                                        | 统一 ANSI JOIN              |
 | KEY.002 | error   | 表无主键/唯一键                | CREATE TABLE 无 PK/UNIQUE                                                                                 | 阻塞 gh-ost/pt-osc 在线变更 |

@@ -74,6 +74,24 @@ def test_seq_gap_warns_but_not_blocks(tmp_path: Path) -> None:
     assert any("2" in warn for warn in result.warnings)
 
 
+def test_timestamp_numbering_skips_pairwise_gap_check(tmp_path: Path) -> None:
+    """时间戳/日期形态编号的逐对跳号检查不适用（M-002）：不产出逐对提示，只出一条汇总说明。"""
+    files = {f"V202601010000{i:02d}__a{i}.sql": f"SELECT {i};" for i in range(1, 11)}
+    make_changeset(tmp_path, files, "\n".join(sorted(files)) + "\n")
+    result = discover_changeset(tmp_path)
+    assert result.errors == []
+    assert not any(warn.startswith("sequence gap") for warn in result.warnings)
+    assert any("timestamp" in warn for warn in result.warnings)
+
+
+def test_seq_gap_names_adjacent_files(tmp_path: Path) -> None:
+    """小序号连续风格保留逐对检查，提示同时指认相邻两文件（M-002）。"""
+    make_changeset(tmp_path, {"V01__a.sql": "SELECT 1;", "V03__c.sql": "SELECT 3;"}, "V01__a.sql\nV03__c.sql\n")
+    result = discover_changeset(tmp_path)
+    gap = next(warn for warn in result.warnings if warn.startswith("sequence gap"))
+    assert "V01__a.sql" in gap and "V03__c.sql" in gap
+
+
 def test_manifest_ignores_comments_and_blank_lines(tmp_path: Path) -> None:
     make_changeset(tmp_path, {"V01__a.sql": "SELECT 1;"}, "# 示例说明\n\nV01__a.sql\n")
     result = discover_changeset(tmp_path)

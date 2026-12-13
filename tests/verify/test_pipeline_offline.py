@@ -18,6 +18,7 @@ from modou.snapshot.model import (
     Snapshot,
     SnapshotMeta,
     TableDef,
+    TableSample,
 )
 from modou.verify import run_verify
 
@@ -86,9 +87,9 @@ def _meta() -> SnapshotMeta:
     return SnapshotMeta("8.4.6", "MySQL", "utf8mb4", "utf8mb4_0900_ai_ci", 0, "")
 
 
-def _inventory() -> DatabaseInventory:
+def _inventory(sampled_rows: int | None = None) -> DatabaseInventory:
     """单表库素材：基线与实际、期望态共用同一形状，避免无意差异。"""
-    return DatabaseInventory(
+    inventory = DatabaseInventory(
         name="shop",
         charset="utf8mb4",
         collation="utf8mb4_0900_ai_ci",
@@ -105,6 +106,9 @@ def _inventory() -> DatabaseInventory:
             )
         },
     )
+    if sampled_rows is not None:
+        inventory.tables["orders"].sample = TableSample(columns=["id"], rows=[[1]], sampled_rows=sampled_rows)
+    return inventory
 
 
 _TABLE_T = TableDef(
@@ -124,13 +128,13 @@ def _replayed_inventory(_conn: object, _name: str, **_kwargs: object) -> Databas
     return copy.deepcopy(_inventory())
 
 
-def _snapshot() -> Snapshot:
+def _snapshot(sampled_rows: int | None = None) -> Snapshot:
     return Snapshot(
         format_version=2,
         tool_version="t",
         captured_at="c",
         meta=_meta(),
-        databases={"shop": _inventory()},
+        databases={"shop": _inventory(sampled_rows)},
     )
 
 
@@ -274,6 +278,32 @@ class TestRunVerifyLifecycle:
         monkeypatch.setattr(_FakeShadow, "close", broken_close)
         outcome = run_verify(_snapshot(), _snapshot(), _changeset(tmp_path))
         assert outcome.exit_code == EXIT_OK
+
+
+class TestDmlEvidenceGap:
+    """M-004：DML 变更集 + 快照未采样行 → 数据面证据缺口警告（非阻塞，退出码不变）。"""
+
+    def _dml_changeset(self, tmp_path: Path) -> Path:
+        (tmp_path / "V01__dml.sql").write_text("UPDATE t SET a = 1 WHERE id = 2;", encoding="utf-8")
+        (tmp_path / "manifest.txt").write_text("V01__dml.sql\n", encoding="utf-8")
+        return tmp_path
+
+    def test_dml_without_sampling_warns(self, tmp_path: Path, patched: dict[str, object]) -> None:
+        _set_conn(patched)
+        outcome = run_verify(_snapshot(), _snapshot(), self._dml_changeset(tmp_path))
+        notices = [w for w in outcome.report.pack_warnings if "数据面未被验收" in w.message]
+        assert notices and notices[0].kind == "notice"
+        assert outcome.exit_code == EXIT_OK  # 警告不改变退出码语义
+
+    def test_sampled_snapshots_no_warning(self, tmp_path: Path, patched: dict[str, object]) -> None:
+        _set_conn(patched)
+        outcome = run_verify(_snapshot(500), _snapshot(500), self._dml_changeset(tmp_path))
+        assert not any("数据面未被验收" in w.message for w in outcome.report.pack_warnings)
+
+    def test_ddl_only_changeset_no_warning(self, tmp_path: Path, patched: dict[str, object]) -> None:
+        _set_conn(patched)
+        outcome = run_verify(_snapshot(), _snapshot(), _changeset(tmp_path))
+        assert not any("数据面未被验收" in w.message for w in outcome.report.pack_warnings)
 
 
 def test_diff_conclusion_sets_exit_diff(tmp_path: Path, patched: dict[str, object], monkeypatch) -> None:

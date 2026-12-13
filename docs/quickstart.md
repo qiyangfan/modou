@@ -30,6 +30,10 @@ modou verify my-changeset/ --baseline before.json --after after.json \
 退出码契约(可作 CI 卡点):**0** = 全部一致;**1** = 存在差异结论(报告指认对象与
 维度);**2** = 环境或输入错误。多库聚合取最严重档。
 
+数据面证据的成立条件:验收默认只覆盖**结构面**。变更集含 UPDATE/INSERT/DELETE
+而快照未采样行时,verify 会明确提示「数据面未被验收」(不阻塞,退出码不变);
+需要对数据语句做机器验收,请在采集执行前后快照时带上 `--sample-rows`(见第 2 节)。
+
 ```bash
 # 本机浏览器看报告(仅 localhost,只读,无登录)
 modou ui --report report.json

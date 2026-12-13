@@ -14,3 +14,5 @@
 | [ADR-0007](ADR-0007-changeset-convention-flyway.md)      | 变更集规范向 Flyway 靠拢              | 接受                                   |
 | [ADR-0008](ADR-0008-multi-instance-by-default.md)        | 默认多实例多库                        | 接受                                   |
 | [ADR-0009](ADR-0009-ai-analyst-hybrid-architecture.md)   | AI 当分析师——确定性工程 × AI 混合架构 | 接受（部分取代 ADR-0003 的 AI 职责面） |
+| [ADR-0010](ADR-0010-deep-merge-via-dual-replay.md)       | 深度合并由双态回放与内省对照推导      | 接受（应用并细化 ADR-0004，未取代）    |
+| [ADR-0011](ADR-0011-two-state-equivalence.md)            | 两态等价校验是一等能力                | 接受（与 verify 并列，不互相替代）     |

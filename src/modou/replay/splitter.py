@@ -5,7 +5,31 @@
 
 from __future__ import annotations
 
+import re
+
 _DELIMITER_KEYWORD = "delimiter"
+
+# 整语句级版本条件包装：前导只允许空白与行注释，代码内容必须是单一 /*!NNNNNN … */ 包装。
+# 语句内嵌的版本注释不在匹配范围（前导组只收空白/注释行，包装必须延伸到语句末尾）。
+_VERSION_WRAPPER_PATTERN = re.compile(
+    r"^(?P<prefix>(?:\s+|(?:--|#)[^\n]*\n)*)/\*!(?P<gate>\d{5,6})\s*(?P<inner>.*?)\*/\s*$",
+    re.DOTALL,
+)
+
+
+def unwrap_version_conditional(statement: str) -> tuple[str, int | None]:
+    """整条语句是版本条件包装（``/*!NNNNNN stmt */``）时解出可解析文本与版本门槛。
+
+    返回（解包文本, 门槛）；非包装语句原样返回（原文, None）。sqlglot 不产出可执行
+    注释形态的语句节点，解包只服务静态解析与预警；门槛 NNNNNN 表示该语句仅在达到
+    对应版本的 MySQL 上执行。解包保守：前导只收空白/行注释，语句内嵌注释不动，
+    合并产物始终保留原形态。
+    """
+    match = _VERSION_WRAPPER_PATTERN.match(statement)
+    if match is None:
+        return statement, None
+    unwrapped = match.group("prefix") + match.group("inner").rstrip()
+    return unwrapped, int(match.group("gate"))
 
 
 def split_statements(sql_text: str) -> list[str]:

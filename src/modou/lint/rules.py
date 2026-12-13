@@ -111,24 +111,54 @@ def _naming_pairs(tree: exp.Expr) -> list[tuple[str, str]]:
     return pairs
 
 
+def _prune_nested_query(node: exp.Expr) -> bool:
+    """子查询/集合操作边界：其内部的谓词与列自成上下文，不归外层。"""
+    return isinstance(node, (exp.Select, exp.Union, exp.Subquery))
+
+
 def _wrapped_predicate_columns(node: exp.Expr | None) -> list[exp.Column]:
-    """返回比较表达式中被函数或运算包裹的列，去重并保持顺序；不跨子查询和集合操作。"""
+    """返回比较表达式中被函数或运算包裹的列，去重并保持顺序；不跨子查询和集合操作。
+
+    Func/运算子树内的二次遍历同样剪枝（M-001）：否则函数内部的子查询列会被误收敛
+    为「被包裹列」，穿透边界成批误报。
+    """
     if node is None:
         return []
-
-    def prune_nested_query(n: exp.Expr) -> bool:
-        return isinstance(n, (exp.Select, exp.Union, exp.Subquery)) and n is not node
-
     seen: set[int] = set()
     columns: list[exp.Column] = []
-    for sub in node.walk(prune=prune_nested_query):
+    for sub in node.walk(prune=_prune_nested_query):
         if not isinstance(sub, (*exp.Func.__subclasses__(), *_ARITHMETIC_NODES)):
             continue
-        for col in sub.find_all(exp.Column):
-            if id(col) not in seen:
+        for col in sub.walk(prune=_prune_nested_query):
+            if isinstance(col, exp.Column) and id(col) not in seen:
                 seen.add(id(col))
                 columns.append(col)
     return columns
+
+
+def _predicate_roots(tree: exp.Expr) -> list[exp.Expr]:
+    """谓词上下文根节点：各级查询的 WHERE / HAVING / JOIN（含 ON），含嵌套查询各自的谓词。
+
+    SET 赋值目标、SELECT 列表与 ORDER BY 不在其中——索引失效判定只关心谓词
+    （M-001 改进方向①）。
+    """
+    return [node for node in tree.walk() if isinstance(node, (exp.Where, exp.Having, exp.Join))]
+
+
+def _predicate_comparisons(root: exp.Expr) -> list[exp.Expr]:
+    """谓词上下文内的比较节点；跨进子查询/集合操作即止（其谓词自成上下文，另册覆盖）。"""
+    return [node for node in root.walk(prune=_prune_nested_query) if isinstance(node, _COMPARISON_NODES)]
+
+
+def _fun001_messages(tree: exp.Expr) -> list[str]:
+    """谓词中被函数/运算包裹的列命中；同语句同规则按列集合聚合为一条消息（M-001 改进方向③）。"""
+    grouped: dict[tuple[str, ...], None] = {}
+    for root in _predicate_roots(tree):
+        for comparison in _predicate_comparisons(root):
+            columns = _wrapped_predicate_columns(comparison)
+            if columns:
+                grouped.setdefault(tuple(dict.fromkeys(col.name for col in columns)))
+    return [f"谓词中列 {', '.join(names)} 被函数或运算包裹，索引失效" for names in grouped]
 
 
 def _is_prefix_wildcard_like(like: exp.Expr) -> bool:
@@ -353,13 +383,9 @@ RULES: list[Rule] = [
     Rule(
         "FUN.001",
         LEVEL_WARNING,
-        "WHERE 中对列施加函数/运算",
+        "谓词中对列施加函数/运算",
         "索引失效；改写为对常量侧运算或使用函数索引（8.0+）",
-        lambda tree, th: [
-            f"谓词中列 {col.name} 被函数或运算包裹，索引失效"
-            for node in tree.find_all(*_COMPARISON_NODES)
-            for col in _wrapped_predicate_columns(node)
-        ],
+        lambda tree, th: _fun001_messages(tree),
     ),
     Rule(
         "FUN.005",

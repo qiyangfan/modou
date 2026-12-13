@@ -1,6 +1,46 @@
 """语句切分器测试：字符串、注释与 DELIMITER 边界。"""
 
-from modou.replay.splitter import final_delimiter, split_statements
+from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
+
+
+def test_unwrap_version_conditional_returns_inner_and_gate() -> None:
+    """整条语句是版本条件注释时，解出内层语句与版本门槛。"""
+    inner, gate = unwrap_version_conditional("/*!50700 ALTER TABLE t MODIFY COLUMN c INT */")
+    assert gate == 50700
+    assert inner == "ALTER TABLE t MODIFY COLUMN c INT"
+
+
+def test_unwrap_keeps_multiline_wrapped_statement() -> None:
+    sql = "/*!50700 ALTER TABLE t\n    MODIFY COLUMN c INT\n    COMMENT 'x' */"
+    inner, gate = unwrap_version_conditional(sql)
+    assert gate == 50700
+    assert inner.startswith("ALTER TABLE t")
+
+
+def test_unwrap_allows_leading_comment_lines() -> None:
+    """真实材料形态：语句前有行注释，代码内容整体是版本条件包装。"""
+    sql = "-- 对齐排序规则\n/*!50700 ALTER TABLE t MODIFY COLUMN c INT */"
+    inner, gate = unwrap_version_conditional(sql)
+    assert gate == 50700
+    assert inner.startswith("-- 对齐排序规则")
+    assert "ALTER TABLE t MODIFY COLUMN c INT" in inner
+
+
+def test_unwrap_leaves_plain_statement_alone() -> None:
+    sql = "INSERT INTO t VALUES (1)"
+    assert unwrap_version_conditional(sql) == (sql, None)
+
+
+def test_unwrap_leaves_embedded_comment_alone() -> None:
+    """只解整语句级包装，语句内嵌注释不动（保守解包）。"""
+    sql = "INSERT /* x */ INTO t VALUES (1)"
+    assert unwrap_version_conditional(sql) == (sql, None)
+
+
+def test_unwrap_leaves_non_executable_comment_alone() -> None:
+    """普通 /* */ 注释不是可执行注释，不解包。"""
+    sql = "/* 40101 是版本门槛 */ SELECT 1"
+    assert unwrap_version_conditional(sql) == (sql, None)
 
 
 def test_simple_statements() -> None:

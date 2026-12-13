@@ -9,6 +9,11 @@ from pathlib import Path
 _NAME_PATTERN = re.compile(r"^V(?P<seq>\d{2,})__(?P<desc>[A-Za-z0-9_-]+)\.sql$")
 MANIFEST_NAME = "manifest.txt"
 
+# 时间戳/大序号量级：序号本身稀疏是常态，逐对跳号检查不适用（M-002）
+_TIMESTAMP_SCALE_MIN = 100_000_000
+# 日期形态序号：yyyyMMdd 或 yyyyMMddHHMMSS（19/20 开头的世纪年份）
+_DATE_LIKE_SEQ = re.compile(r"^(?:19|20)\d{6}$|^(?:19|20)\d{12}$")
+
 
 @dataclass(frozen=True)
 class ChangeFile:
@@ -124,6 +129,20 @@ def _check_duplicate_sequences(seq_by_name: dict[str, int], errors: list[str]) -
 
 
 def _check_sequence_gaps(numbered: list[ChangeFile], warnings: list[str]) -> None:
+    """逐对跳号检查只服务连续小序号（真正防漏）；时间戳/日期形态跳号无信号（M-002）。"""
+    if not numbered:
+        return
+    if min(item.seq for item in numbered) >= _TIMESTAMP_SCALE_MIN or all(
+        _DATE_LIKE_SEQ.match(str(item.seq)) for item in numbered
+    ):
+        warnings.append(
+            "timestamp-style numbering detected; per-pair sequence gap check skipped "
+            "(sparse sequence numbers are expected in this style)"
+        )
+        return
+    name_by_seq = {item.seq: item.filename for item in numbered}
     for prev, curr in itertools.pairwise(item.seq for item in numbered):
         if curr - prev > 1:
-            warnings.append(f"sequence gap: {prev} -> {curr} (missing {prev + 1})")
+            warnings.append(
+                f"sequence gap: {prev} -> {curr} (missing {prev + 1}): {name_by_seq[prev]} -> {name_by_seq[curr]}"
+            )

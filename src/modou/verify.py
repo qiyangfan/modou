@@ -11,12 +11,11 @@ from typing import Any
 import pymysql
 from pymysql.connections import Connection
 
-from modou.changeset.pack import ChangesetValidationError, PackResult, pack_changeset
+from modou.changeset.pack import ChangesetValidationError, PackResult, StatementWarning, pack_changeset, split_packed
 from modou.diff.threeway import ObjectConclusion, three_way_diff
 from modou.replay import env as replay_env
 from modou.replay.container import ContainerRuntimeError, ShadowMySQL
 from modou.replay.replay import ReplayError, replay_statements
-from modou.replay.splitter import split_statements
 from modou.report.render import EXIT_DIFF, EXIT_ERROR, EXIT_OK, VerifyReport, render_text, report_to_json
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_database_inventory, read_meta
@@ -68,6 +67,7 @@ def run_verify(
         pack = pack_changeset(changeset_dir, allow_legacy_names=allow_legacy_names, target_major=target_major)
     except ChangesetValidationError as exc:
         raise VerifyInputError(exc.errors) from exc
+    _append_dml_evidence_warning(pack, baseline, after)
 
     # 采集/内省依赖 8.0+ 元数据（STATISTICS.expression、CHECK_CONSTRAINTS），
     # 入口处拒绝更老版本；5.7 只用于 pack 的锁风险注记
@@ -94,6 +94,38 @@ def run_verify(
             with contextlib.suppress(ContainerRuntimeError):
                 # 清理失败不能覆盖已产出的验收结论；残留容器可用 podman/docker ps 查找
                 started.close()
+
+
+def _append_dml_evidence_warning(pack: PackResult, baseline: Snapshot, after: Snapshot) -> None:
+    """数据面证据缺口警告（M-004）：变更含 DML 而快照未采样行时，结论只覆盖结构面。
+
+    非阻塞：追加为 notice 级预警，报告与 JSON 双出口随 pack_warnings 呈现，退出码语义不变。
+    """
+    if not pack.contains_dml:
+        return
+    if _snapshot_sampled(baseline) or _snapshot_sampled(after):
+        return
+    pack.warnings.append(
+        StatementWarning(
+            source_file="-",
+            statement_index=0,
+            kind="notice",
+            level="medium",
+            message=(
+                "验收证据缺口：变更集含数据语句（DML），但执行前后快照均未采样行，数据面未被验收，"
+                "本次结论仅覆盖结构面；如需数据面验收，请用 --sample-rows 重新采集快照。"
+            ),
+        )
+    )
+
+
+def _snapshot_sampled(snapshot: Snapshot) -> bool:
+    """快照是否携带采样行（任一表 sampled_rows > 0 即视为带采样）。"""
+    return any(
+        table.sample is not None and table.sample.sampled_rows > 0
+        for database in snapshot.databases.values()
+        for table in database.tables.values()
+    )
 
 
 def _resolve_database_filter(baseline: Snapshot, after: Snapshot, database_filter: list[str] | None) -> list[str]:
@@ -159,7 +191,8 @@ def _verify_on_shadow_inner(
         _set_session_sql_mode(conn, baseline.meta.sql_mode)
         if default_database is not None:
             conn.select_db(default_database)
-        result = replay_statements(conn, split_statements(pack.packed_sql))
+        # split_packed 与预警序号同源（字符集前导不计入语句序号，M-005）
+        result = replay_statements(conn, split_packed(pack.packed_sql))
         if result.error is not None:
             return _replay_failed(pack, result.error)
         expected_dbs = _introspect_expected(conn, requested_dbs)

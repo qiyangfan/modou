@@ -15,7 +15,7 @@ v2 相对 v1 的唯一增量是表级可选 `sample` 数据节（`--sample-rows`
 ```jsonc
 {
   "format_version": 1,
-  "tool_version": "0.1.0",
+  "tool_version": "1.0.0",
   "captured_at": "2026-10-14T04:00:00+00:00",   // UTC，仅信息用途
   "meta": {                                      // 服务器级元信息（影子兼容性检查的依据）
     "server_version": "8.4.11",
@@ -116,6 +116,8 @@ SHOW CREATE TABLE / VIEW / PROCEDURE / FUNCTION / TRIGGER / EVENT <db>.<obj>;
     "statement_index": 2, "sql": "...", "error_code": 1064, "error_message": "..."
   },
   "pack_warnings": [ { "source_file", "statement_index", "kind", "level", "message" } ],
+  // pack_warnings 含打包预警与验收期证据提示：变更集含 DML 而执行前后快照均未采样行时，
+  // 有一条 notice 级警告「数据面未被验收」（source_file="-"，statement_index=0），退出码不受影响
   "databases": {
     "<库名>": [
       {

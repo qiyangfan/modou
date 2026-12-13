@@ -123,6 +123,7 @@ sensitive; the trust dividend is local).
 | [docs/formats.md](docs/formats.md)               | Data format contracts (snapshot / report / exit-code semantics)          |
 | [docs/architecture.md](docs/architecture.md)     | Architecture north star: kernel trio, module map, risks                  |
 | [docs/goals.md](docs/goals.md)                   | Goals and milestone acceptance criteria                                  |
+| [docs/known-issues.md](docs/known-issues.md)     | Known issues, capability boundaries and improvement directions           |
 | [docs/adr/](docs/adr/)                           | Architecture decision records (ADR-0001~0009)                            |
 
 ## License

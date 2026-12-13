@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,9 +14,13 @@ from sqlglot import exp
 
 from modou import __version__
 from modou.changeset.discovery import ChangeFile, DiscoveryResult, discover_changeset
-from modou.replay.splitter import final_delimiter, split_statements
+from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
 
 SUPPORTED_TARGET_MAJORS = ("5.7", "8.0")
+
+# 产物会话字符集前导（M-005）：保证非 ASCII 注释/字面量不依赖执行端客户端默认字符集；
+# 不计入变更集语句序号（见 split_packed）。
+PREAMBLE_STATEMENT = "SET NAMES utf8mb4"
 
 
 class ChangesetValidationError(Exception):
@@ -41,6 +45,7 @@ class PackResult:
     packed_sql: str
     warnings: list[StatementWarning] = field(default_factory=list)
     discovery: DiscoveryResult | None = None
+    contains_dml: bool = False  # 变更集含数据语句（verify 数据面证据成立的判定输入，M-004）
 
 
 def pack_changeset(
@@ -61,6 +66,7 @@ def pack_changeset(
     global_index = 0
     merged = ""  # 逐文件累加产物，用于校验合并后语句边界不漂移
     expected_total = 0
+    contains_dml = False
     # 粘连归因到最近一个有语句的文件，空文件不是根因。
     last_nonempty_item: ChangeFile | None = None
     for item in discovery.items:
@@ -70,7 +76,9 @@ def pack_changeset(
             # 文件不可读或非 UTF-8 时按校验错误报告。
             raise ChangesetValidationError([f"cannot read {item.filename}: {exc}"]) from exc
         chunks.append(f"-- ===== {item.filename} =====\n{content.rstrip()}\n")
-        warnings.extend(_analyze_file(item, content, start_index=global_index + 1, target_major=target_major))
+        file_warnings, file_dml = _analyze_file(item, content, start_index=global_index + 1, target_major=target_major)
+        warnings.extend(file_warnings)
+        contains_dml = contains_dml or file_dml
         file_count = len(split_statements(content))
         global_index += file_count
         expected_total += file_count
@@ -99,8 +107,10 @@ def pack_changeset(
 
     # 跳号/legacy 等非阻塞提示并入预警输出
     warnings.extend(_discovery_warnings(discovery))
-    packed_sql = _provenance_header(directory, discovery, warnings, global_index) + "".join(chunks)
-    return PackResult(packed_sql=packed_sql, warnings=warnings, discovery=discovery)
+    packed_sql = (
+        _provenance_header(directory, discovery, warnings, global_index) + f"{PREAMBLE_STATEMENT};\n" + "".join(chunks)
+    )
+    return PackResult(packed_sql=packed_sql, warnings=warnings, discovery=discovery, contains_dml=contains_dml)
 
 
 def _provenance_header(
@@ -121,6 +131,7 @@ def _provenance_header(
         f"-- 来源变更集：{directory.name}（{len(discovery.items)} 个文件，{statement_count} 条语句）",
         f"-- 摘要：破坏性语句 {destructive} 条；锁风险标注 {lock_risk} 条；待人工复核 {unparseable} 条",
         f"-- 生成：modou {__version__}，{generated_at}",
+        f"-- 前导：{PREAMBLE_STATEMENT}（会话字符集声明，不计入语句序号）。",
         "-- 口径：按序号顺序合并，语句边界已在打包时校验；预警不阻塞执行，明细见打包输出或 --report-json。",
         "-- " + "=" * 77,
         "",
@@ -129,21 +140,38 @@ def _provenance_header(
 
 
 def split_packed(packed_sql: str) -> list[str]:
-    """对打包产物做语句切分（回放与序号对齐的单一实现）。"""
-    return split_statements(packed_sql)
+    """对打包产物做语句切分；首部字符集前导不计入变更集语句序号。
+
+    回放、预警与产物切分共用的单一实现：预警序号、回放序号与变更集语句序号由此保持对齐（M-005）。
+    """
+    statements = split_statements(packed_sql)
+    if statements and statements[0].rstrip().upper().endswith(PREAMBLE_STATEMENT.upper()):
+        return statements[1:]
+    return statements
 
 
-def _analyze_file(item: ChangeFile, content: str, *, start_index: int, target_major: str) -> list[StatementWarning]:
+def _analyze_file(
+    item: ChangeFile, content: str, *, start_index: int, target_major: str
+) -> tuple[list[StatementWarning], bool]:
+    """逐语句预警；同时返回本文件是否含数据语句（M-004 数据面证据判定输入）。"""
     warnings: list[StatementWarning] = []
+    contains_dml = False
     for offset, statement in enumerate(split_statements(content)):
         index = start_index + offset
-        warnings.extend(_analyze_statement(item.filename, index, statement, target_major))
-    return warnings
+        statement_warnings, is_dml = _analyze_statement(item.filename, index, statement, target_major)
+        warnings.extend(statement_warnings)
+        contains_dml = contains_dml or is_dml
+    return warnings, contains_dml
 
 
-def _analyze_statement(source_file: str, index: int, statement: str, target_major: str) -> list[StatementWarning]:
+def _analyze_statement(
+    source_file: str, index: int, statement: str, target_major: str
+) -> tuple[list[StatementWarning], bool]:
+    """单语句预警与 DML 识别；版本条件包装语句解包后照常分析（M-008）。"""
+    unwrapped, version_gate = unwrap_version_conditional(statement)
+    parse_text = unwrapped if version_gate is not None else statement
     try:
-        node = sqlglot.parse_one(statement, dialect="mysql")
+        node = sqlglot.parse_one(parse_text, dialect="mysql")
     except (sqlglot.errors.ParseError, ValueError):
         return [
             StatementWarning(
@@ -153,10 +181,50 @@ def _analyze_statement(source_file: str, index: int, statement: str, target_majo
                 level="info",
                 message="语句无法解析，请人工复核其影响（预警不因解析失败阻塞打包）。",
             )
-        ]
+        ], False
     if node is None:
-        return []
+        return [], False
 
+    if isinstance(node, (exp.Update, exp.Delete, exp.Insert, exp.Merge, exp.Replace)):
+        warnings = _dml_statement_warnings(source_file, index, node)
+        is_dml = True
+    else:
+        warnings = _ddl_statement_warnings(source_file, index, node, parse_text, target_major)
+        is_dml = False
+    if version_gate is not None:
+        note = f"（该语句带版本条件 /*!{version_gate}，仅 MySQL ≥ {_gate_label(version_gate)} 执行）"
+        warnings = [replace(w, message=w.message + note) for w in warnings]
+    return warnings, is_dml
+
+
+def _gate_label(gate: int) -> str:
+    """版本门槛数字转人读版本号：50700 → 5.7.0，80016 → 8.0.16（5/6 位两种形态）。"""
+    text = str(gate)
+    if len(text) == 5:
+        major, minor, patch = text[0], text[1:3], text[3:5]
+    else:
+        major, minor, patch = text[:2], text[2:4], text[4:6]
+    return f"{int(major)}.{int(minor)}.{int(patch)}"
+
+
+def _dml_statement_warnings(source_file: str, index: int, node: exp.Expr) -> list[StatementWarning]:
+    if isinstance(node, (exp.Update, exp.Delete)) and node.args.get("where") is None:
+        verb = "UPDATE" if isinstance(node, exp.Update) else "DELETE"
+        return [
+            StatementWarning(
+                source_file=source_file,
+                statement_index=index,
+                kind="destructive",
+                level="high",
+                message=f"破坏性语句：{verb} 未带 WHERE 条件，将作用于全表，请确认是否为有意全表操作。",
+            )
+        ]
+    return []
+
+
+def _ddl_statement_warnings(
+    source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
+) -> list[StatementWarning]:
     if isinstance(node, exp.Drop):
         kind = (node.args.get("kind") or "OBJECT").upper()
         return [
@@ -176,17 +244,6 @@ def _analyze_statement(source_file: str, index: int, statement: str, target_majo
                 kind="destructive",
                 level="high",
                 message="破坏性语句：TRUNCATE 清空全表数据且不可回滚，请确认备份与回滚预案。",
-            )
-        ]
-    if isinstance(node, (exp.Update, exp.Delete)) and node.args.get("where") is None:
-        verb = "UPDATE" if isinstance(node, exp.Update) else "DELETE"
-        return [
-            StatementWarning(
-                source_file=source_file,
-                statement_index=index,
-                kind="destructive",
-                level="high",
-                message=f"破坏性语句：{verb} 未带 WHERE 条件，将作用于全表，请确认是否为有意全表操作。",
             )
         ]
     if isinstance(node, exp.Alter):
@@ -270,7 +327,9 @@ def _discovery_warnings(discovery: DiscoveryResult) -> list[StatementWarning]:
         text = f"变更集序号跳号：{message}" if message.startswith("sequence gap") else f"变更集目录提示：{message}"
         warnings.append(
             StatementWarning(
-                source_file=discovery.items[0].filename if discovery.items else "-",
+                # 目录级提示无语句归属（M-002）：归到首个文件会误导定位；
+                # 相邻文件信息已由跳号消息文本自带
+                source_file="-",
                 statement_index=0,
                 kind="notice",
                 level="info",

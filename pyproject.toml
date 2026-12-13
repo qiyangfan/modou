@@ -1,6 +1,7 @@
 [project]
 name = "modou"
-version = "1.0.0"
+# 版本单源（M-003）：动态版本以 src/modou/__init__.py 的 __version__ 为唯一事实源。
+dynamic = ["version"]
 description = "墨斗：数据库工程化的本地层——变更验收、SQL 优化、规则审核、漂移洞察"
 readme = "README.md"
 license = "Apache-2.0"
@@ -41,6 +42,9 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/modou/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/modou"]

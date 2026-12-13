@@ -192,6 +192,101 @@ def test_pack_notice_prefix_separates_gap_from_directory_hints(tmp_path: Path) -
     assert any(text.startswith("变更集目录提示：") and "backup/old.sql" in text for text in notices)
 
 
+# ── M-002：跳号提示噪音与归属 ───────────────────────────────────────────────
+
+
+def test_pack_timestamp_numbering_has_no_per_pair_gap_notices(tmp_path: Path) -> None:
+    """时间戳命名的迁移链不产生逐对跳号提示（M-002），至多一条风格汇总提示。"""
+    files = {f"V202601010000{i:02d}__a{i}.sql": f"SELECT {i};" for i in range(1, 11)}
+    write_changeset(tmp_path, files, sorted(files))
+    result = pack_changeset(tmp_path)
+    assert not any(w.message.startswith("变更集序号跳号：") for w in result.warnings)
+    style = [w for w in result.warnings if w.kind == "notice" and "timestamp" in w.message]
+    assert len(style) == 1
+
+
+def test_pack_small_ordinal_gap_points_to_adjacent_files(tmp_path: Path) -> None:
+    """小序号连续风格的跳号提示指认相邻两文件，且不再归属单一文件（M-002）。"""
+    write_changeset(tmp_path, {"V01__a.sql": "SELECT 1;", "V03__c.sql": "SELECT 3;"}, ["V01__a.sql", "V03__c.sql"])
+    result = pack_changeset(tmp_path)
+    gaps = [w for w in result.warnings if w.message.startswith("变更集序号跳号：")]
+    assert len(gaps) == 1
+    assert "V01__a.sql" in gaps[0].message and "V03__c.sql" in gaps[0].message
+    assert gaps[0].source_file == "-"
+
+
+def test_pack_directory_notices_not_attributed_to_first_file(tmp_path: Path) -> None:
+    """目录级提示一律无文件级归属（M-002：原先统一归到首个文件）。"""
+    write_changeset(tmp_path, {"V01__a.sql": "SELECT 1;"}, ["V01__a.sql"])
+    (tmp_path / "backup").mkdir()
+    (tmp_path / "backup" / "old.sql").write_text("SELECT 2;", encoding="utf-8")
+    result = pack_changeset(tmp_path)
+    notices = [w for w in result.warnings if w.kind == "notice"]
+    assert notices
+    assert all(w.source_file == "-" for w in notices)
+
+
+# ── M-005：产物会话字符集前导 ───────────────────────────────────────────────
+
+
+def test_pack_emits_charset_preamble_before_first_file(tmp_path: Path) -> None:
+    """产物首部携带 SET NAMES utf8mb4 前导，且不计入变更集语句序号。"""
+    write_changeset(tmp_path, {"V01__a.sql": "CREATE TABLE a(id INT);"}, ["V01__a.sql"])
+    result = pack_changeset(tmp_path)
+    head, _, _ = result.packed_sql.partition("-- ===== V01__a.sql =====")
+    assert "SET NAMES utf8mb4;" in head
+    statements = split_packed(result.packed_sql)
+    assert len(statements) == 1
+    assert statements[0].endswith("CREATE TABLE a(id INT)")
+
+
+def test_pack_preamble_keeps_warning_indices_aligned(tmp_path: Path) -> None:
+    """前导不占语句号：预警序号与产物切分序号继续与变更集语句序号一致。"""
+    write_changeset(
+        tmp_path,
+        {"V01__a.sql": "CREATE TABLE a(id INT);", "V02__b.sql": "DROP TABLE a;"},
+        ["V01__a.sql", "V02__b.sql"],
+    )
+    result = pack_changeset(tmp_path)
+    statements = split_packed(result.packed_sql)
+    assert len(statements) == 2
+    drop = [w for w in result.warnings if w.kind == "destructive"]
+    assert drop[0].statement_index == 2
+    assert statements[1].endswith("DROP TABLE a")
+
+
+# ── M-008：版本条件语句解包 ─────────────────────────────────────────────────
+
+
+def test_pack_unlocks_version_conditional_statement(tmp_path: Path) -> None:
+    """/*!50700 … */ 解包后正常分析：锁风险预警 + 版本门槛事实保留 + 产物保留原形态。"""
+    write_changeset(
+        tmp_path,
+        {"V01__gate.sql": "/*!50700 ALTER TABLE t MODIFY COLUMN c VARCHAR(64) NOT NULL */;"},
+        ["V01__gate.sql"],
+    )
+    result = pack_changeset(tmp_path)
+    kinds = {w.kind for w in result.warnings}
+    assert "unparseable" not in kinds
+    assert "lock_risk" in kinds
+    assert any("5.7" in w.message for w in result.warnings)
+    assert "/*!50700" in result.packed_sql  # 交付字节不变
+
+
+def test_pack_version_gate_note_covers_dml(tmp_path: Path) -> None:
+    """版本条件包装的 DML 同样保留门槛事实（评审修复：DML 分支此前提前返回漏了注记）。"""
+    write_changeset(
+        tmp_path,
+        {"V01__gate.sql": "/*!50700 UPDATE t SET a = 1 */;"},
+        ["V01__gate.sql"],
+    )
+    result = pack_changeset(tmp_path)
+    destructive = [w for w in result.warnings if w.kind == "destructive"]
+    assert destructive, "包装的全表 UPDATE 仍须产出破坏性预警"
+    assert any("5.7" in w.message for w in destructive)
+    assert result.contains_dml
+
+
 def test_pack_rejects_non_utf8_file_as_validation_error(tmp_path: Path) -> None:
     (tmp_path / "V01__a.sql").write_bytes("CREATE TABLE 中文 (id INT);".encode("gbk"))
     (tmp_path / "manifest.txt").write_text("V01__a.sql\n", encoding="utf-8")

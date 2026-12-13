@@ -108,6 +108,7 @@ modou ui --report report.json
 | [docs/formats.md](docs/formats.md)               | 数据格式契约（快照/报告/退出码语义）                |
 | [docs/architecture.md](docs/architecture.md)     | 架构北极星：内核三件套、模块地图、风险              |
 | [docs/goals.md](docs/goals.md)                   | 目标体系与里程碑验收判据                            |
+| [docs/known-issues.md](docs/known-issues.md)     | 已知问题、能力边界与改进方向（通用口径）            |
 | [docs/adr/](docs/adr/)                           | 架构决策记录（ADR-0001~0009）                       |
 
 ## 治理

@@ -94,11 +94,12 @@ class TestRulePositiveNegative:
 
 class TestEngineBehaviors:
     def test_unparsable_statement_recorded_and_audit_continues(self, tmp_path) -> None:
-        """版本注释语句解析失败时记录 PARSE.001，并继续审核后续语句。"""
+        """真解析不了的语句记录 PARSE.001 并继续审核后续语句；版本条件包装语句解包后照常审核（M-008）。"""
         f = tmp_path / "cond.sql"
         f.write_text(
+            "CREATE TABLE (\n"  # 真解析不了：记录 PARSE.001
             "-- 对齐排序规则\n"
-            "/*!50700 ALTER TABLE t MODIFY COLUMN c VARCHAR(64) NOT NULL */;\n"
+            "/*!50700 ALTER TABLE t MODIFY COLUMN c VARCHAR(64) NOT NULL */;\n"  # 解包后可审核
             "UPDATE orders SET status = 1;\n",
             encoding="utf-8",
         )
@@ -109,6 +110,7 @@ class TestEngineBehaviors:
         assert parse_hits[0].line == 1
         assert parse_hits[0].file == str(f)
         assert parse_hits[0].message
+        # 包装语句不再算解析失败；后续语句照常审核
         assert any(h.rule_id == "CLA.015" for h in result.hits)
         assert result.exit_code == 1
 
@@ -282,3 +284,73 @@ class TestNamedConstraintForms:
     def test_fun001_same_level_still_flagged(self) -> None:
         hits = lint_sql_text("SELECT * FROM t WHERE a = DATE(b)", "t.sql", RULES)
         assert any(h.rule_id == "FUN.001" and "b" in h.message for h in hits)
+
+
+class TestFun001PredicateContext:
+    """M-001：FUN.001 只扫谓词上下文（WHERE/HAVING/JOIN ON），按列集合聚合。"""
+
+    def test_set_assignment_not_flagged(self) -> None:
+        """SET 赋值里的函数包裹不扫：真实材料上单条语句 19 条误报的根因。"""
+        sql = (
+            "UPDATE t SET flag = COALESCE("
+            "(SELECT CASE WHEN o.kind = 'A' THEN 1 ELSE 0 END "
+            "FROM (SELECT kind, id FROM t) o WHERE o.id = t.id), 0)"
+        )
+        hits = [h for h in lint_sql_text(sql, "t.sql", RULES) if h.rule_id == "FUN.001"]
+        assert hits == []
+
+    def test_select_projection_not_flagged(self) -> None:
+        hits = lint_sql_text("SELECT COALESCE(a, 0) FROM t WHERE b = 1", "t.sql", RULES)
+        assert not any(h.rule_id == "FUN.001" for h in hits)
+
+    def test_order_by_not_flagged(self) -> None:
+        hits = lint_sql_text("SELECT a FROM t ORDER BY DATE(a)", "t.sql", RULES)
+        assert not any(h.rule_id == "FUN.001" for h in hits)
+
+    def test_having_still_flagged(self) -> None:
+        hits = lint_sql_text("SELECT a FROM t GROUP BY a HAVING DATE(a) = 'x'", "t.sql", RULES)
+        assert any(h.rule_id == "FUN.001" and "a" in h.message for h in hits)
+
+    def test_join_on_still_flagged(self) -> None:
+        hits = lint_sql_text("SELECT * FROM t JOIN u ON t.d = DATE(u.d)", "t.sql", RULES)
+        assert any(h.rule_id == "FUN.001" and "d" in h.message for h in hits)
+
+    def test_update_where_still_flagged(self) -> None:
+        hits = lint_sql_text("UPDATE t SET x = 1 WHERE DATE(created_at) = '2026-01-01'", "t.sql", RULES)
+        assert any(h.rule_id == "FUN.001" and "created_at" in h.message for h in hits)
+
+    def test_same_column_set_aggregated_into_one_hit(self) -> None:
+        """同列集合的多次命中聚合为一条消息（M-001 改进方向③）。"""
+        sql = "UPDATE t SET x = COALESCE(x, 1) WHERE DATE(a) = '2026-01-01' AND b = DATE(a)"
+        hits = [h for h in lint_sql_text(sql, "t.sql", RULES) if h.rule_id == "FUN.001"]
+        assert len(hits) == 1
+
+    def test_distinct_column_sets_stay_separate(self) -> None:
+        sql = "SELECT * FROM t WHERE DATE(a) = 'x' AND b + 1 = 2"
+        hits = [h for h in lint_sql_text(sql, "t.sql", RULES) if h.rule_id == "FUN.001"]
+        assert {h.message for h in hits} == {
+            "谓词中列 a 被函数或运算包裹，索引失效",
+            "谓词中列 b 被函数或运算包裹，索引失效",
+        }
+
+
+class TestVersionConditionalAudit:
+    """M-008：版本条件语句解包后正常进入审核，不再报 PARSE.001。"""
+
+    def test_wrapped_statement_not_parse_hit(self) -> None:
+        hits = lint_sql_text("/*!50700 ALTER TABLE t MODIFY COLUMN c VARCHAR(20) */", "t.sql", RULES)
+        assert not any(h.rule_id == "PARSE.001" for h in hits)
+
+    def test_wrapped_where_predicate_still_flagged(self) -> None:
+        hits = lint_sql_text("/*!50700 SELECT * FROM t WHERE DATE(a) = 'x' */", "t.sql", RULES)
+        assert not any(h.rule_id == "PARSE.001" for h in hits)
+        assert any(h.rule_id == "FUN.001" and "a" in h.message for h in hits)
+
+    def test_leading_comment_wrapped_statement_not_parse_hit(self) -> None:
+        sql = "-- 对齐排序规则\n/*!50700 ALTER TABLE t MODIFY COLUMN c VARCHAR(20) */"
+        hits = lint_sql_text(sql, "t.sql", RULES)
+        assert not any(h.rule_id == "PARSE.001" for h in hits)
+
+    def test_truly_unparseable_still_reported(self) -> None:
+        hits = lint_sql_text("CREATE TABLE (", "t.sql", RULES)
+        assert any(h.rule_id == "PARSE.001" for h in hits)

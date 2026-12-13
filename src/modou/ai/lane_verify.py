@@ -19,8 +19,7 @@ from modou.ai.client import (
 )
 from modou.ai.lane_common import parse_opinions
 from modou.ai.slicer import slice_schema
-from modou.changeset.pack import pack_changeset
-from modou.replay.splitter import split_statements
+from modou.changeset.pack import pack_changeset, split_packed
 from modou.report.opinions import AiOpinion, degraded
 from modou.snapshot.model import Snapshot
 
@@ -60,8 +59,7 @@ def attribute_findings(
     try:
         packed = pack_changeset(Path(changeset_dir), allow_legacy_names=allow_legacy_names).packed_sql
         statements = [
-            {"subject": f"#{index}", "sql": statement}
-            for index, statement in enumerate(split_statements(packed), start=1)
+            {"subject": f"#{index}", "sql": statement} for index, statement in enumerate(split_packed(packed), start=1)
         ]
         schema = slice_schema([entry["sql"] for entry in statements], baseline, default_database=default_database)
     except Exception as exc:  # 事实打包失败按降级披露，不阻塞验收报告

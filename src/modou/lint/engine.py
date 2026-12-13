@@ -14,7 +14,7 @@ import sqlglot
 import sqlglot.errors
 import sqlglot.expressions as exp
 
-from modou.replay.splitter import split_statements
+from modou.replay.splitter import split_statements, unwrap_version_conditional
 
 LEVEL_ERROR = "error"
 LEVEL_WARNING = "warning"
@@ -161,9 +161,11 @@ def _judge_statement(
     thresholds: Thresholds,
     disabled_rules: set[str],
 ) -> tuple[list[tuple[Rule, str]], bool, str | None]:
-    """判定单条语句，返回命中、解析状态和解析错误首行。"""
+    """判定单条语句，返回命中、解析状态和解析错误首行；版本条件包装语句解包后审核（M-008）。"""
+    unwrapped, version_gate = unwrap_version_conditional(statement)
+    parse_text = unwrapped if version_gate is not None else statement
     try:
-        tree = sqlglot.parse_one(statement, read="mysql", error_level=sqlglot.ErrorLevel.RAISE)
+        tree = sqlglot.parse_one(parse_text, read="mysql", error_level=sqlglot.ErrorLevel.RAISE)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as exc:
         # 空消息没有首行，返回空字符串。
         return [], False, (str(exc).splitlines() or [""])[0]
