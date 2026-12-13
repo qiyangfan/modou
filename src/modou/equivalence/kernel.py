@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -28,7 +29,6 @@ COVERAGE_NOT_EXAMINED = "not_examined"
 NOTE_STRUCTURE_ONLY = "结构等价、数据未验证"
 # 单表明细展示上限：计数恒为全量口径，仅展示截断
 DETAIL_CAP = 20
-_KIND_ORDER = ("added", "removed", "changed")
 
 # 数据证据读取器：参数为（库名, 该侧清单中的表定义），返回稳定序行集
 RowReader = Callable[[str, TableDef], "TableRows"]
@@ -271,12 +271,12 @@ def _compare_table(
         base.note = "；".join(notes)
         return base
     if pairable:
-        counts, details = _compare_by_key(left_rows, right_rows, shared, left_pk)
+        counts, details, truncated = _compare_by_key(left_rows, right_rows, shared, left_pk)
     else:
-        counts, details = _compare_as_multiset(left_rows, right_rows, shared)
+        counts, details, truncated = _compare_as_multiset(left_rows, right_rows, shared)
     base.added, base.removed, base.changed = counts
-    base.truncated = len(details) > DETAIL_CAP
-    base.details = details[:DETAIL_CAP]
+    base.truncated = truncated
+    base.details = details
     return base
 
 
@@ -291,66 +291,93 @@ def _key_text(pk: list[str], values: list[Any]) -> str:
     return ",".join(f"{c}={v}" for c, v in zip(pk, values, strict=True))
 
 
+def _hashable_values(values: list[Any]) -> tuple[str, ...]:
+    """行值的可哈希规范化键：二进制列经 json_safe_value 归一为 dict，直接入键会不可哈希。"""
+    return tuple(json.dumps(v, sort_keys=True, ensure_ascii=False, default=str) for v in values)
+
+
 def _compare_by_key(
     left_rows: TableRows, right_rows: TableRows, shared: list[str], pk: list[str]
-) -> tuple[list[int], list[dict[str, Any]]]:
-    """主键配对：分计增、删、改；明细按（类别,键）稳定排序后截断。"""
+) -> tuple[list[int], list[dict[str, Any]], bool]:
+    """主键配对：分计增、删、改；明细按（类别,键文本）稳定序展示截断（计数恒为全量）。
+
+    行键取可哈希规范化形式（二进制列为 dict 值）；明细只物化展示上限内的条目。
+    """
     left_index = {c: i for i, c in enumerate(left_rows.columns)}
     right_index = {c: i for i, c in enumerate(right_rows.columns)}
     left_pk_pos = [left_index[c] for c in pk]
     right_pk_pos = [right_index[c] for c in pk]
-    left_map = {tuple(row[p] for p in left_pk_pos): row for row in left_rows.rows}
-    right_map = {tuple(row[p] for p in right_pk_pos): row for row in right_rows.rows}
-    left_shared = [left_index[c] for c in shared]
-    right_shared = [right_index[c] for c in shared]
+    # 键 -> (原始主键值, 交集列投影)；展示文本按原始值渲染，配对与比较用规范化键
+    left_map: dict[tuple[str, ...], tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    right_map: dict[tuple[str, ...], tuple[tuple[Any, ...], dict[str, Any]]] = {}
+    for row in left_rows.rows:
+        raw = tuple(row[p] for p in left_pk_pos)
+        left_map[_hashable_values(list(raw))] = (raw, {c: row[left_index[c]] for c in shared})
+    for row in right_rows.rows:
+        raw = tuple(row[p] for p in right_pk_pos)
+        right_map[_hashable_values(list(raw))] = (raw, {c: row[right_index[c]] for c in shared})
 
-    added_keys = sorted(set(right_map) - set(left_map), key=repr)
-    removed_keys = sorted(set(left_map) - set(right_map), key=repr)
-    changed_keys = []
-    for key in sorted(set(left_map) & set(right_map), key=repr):
-        left_row, right_row = left_map[key], right_map[key]
-        if [left_row[p] for p in left_shared] != [right_row[p] for p in right_shared]:
-            changed_keys.append(key)
+    added_keys = sorted((_key_text(pk, list(right_map[h][0])), h) for h in set(right_map) - set(left_map))
+    removed_keys = sorted((_key_text(pk, list(left_map[h][0])), h) for h in set(left_map) - set(right_map))
+    changed_keys: list[tuple[str, tuple[str, ...]]] = [
+        (_key_text(pk, list(left_map[h][0])), h)
+        for h in set(left_map) & set(right_map)
+        if left_map[h][1] != right_map[h][1]
+    ]
 
+    total = len(added_keys) + len(removed_keys) + len(changed_keys)
     details: list[dict[str, Any]] = []
-    for kind, keys in (("added", added_keys), ("removed", removed_keys), ("changed", changed_keys)):
-        for key in keys:
-            left_row_opt, right_row_opt = left_map.get(key), right_map.get(key)
-            details.append(
-                {
-                    "key": _key_text(pk, list(key)),
-                    "kind": kind,
-                    "left": None
-                    if left_row_opt is None
-                    else dict(zip(shared, (left_row_opt[p] for p in left_shared), strict=True)),
-                    "right": None
-                    if right_row_opt is None
-                    else dict(zip(shared, (right_row_opt[p] for p in right_shared), strict=True)),
-                }
-            )
-    details.sort(key=lambda d: (_KIND_ORDER.index(str(d["kind"])), str(d["key"])))
-    return [len(added_keys), len(removed_keys), len(changed_keys)], details
+    for kind, entries in (("added", added_keys), ("removed", removed_keys), ("changed", changed_keys)):
+        for text, h in entries:
+            if len(details) >= DETAIL_CAP:
+                break
+            if kind == "added":
+                details.append({"key": text, "kind": kind, "left": None, "right": right_map[h][1]})
+            elif kind == "removed":
+                details.append({"key": text, "kind": kind, "left": left_map[h][1], "right": None})
+            else:
+                details.append({"key": text, "kind": kind, "left": left_map[h][1], "right": right_map[h][1]})
+    return [len(added_keys), len(removed_keys), len(changed_keys)], details, total > DETAIL_CAP
 
 
 def _compare_as_multiset(
     left_rows: TableRows, right_rows: TableRows, shared: list[str]
-) -> tuple[list[int], list[dict[str, Any]]]:
-    """全列多集对照：无锚点时只计增删，重复行按出现次数消化。"""
+) -> tuple[list[int], list[dict[str, Any]], bool]:
+    """全列多集对照：无锚点时只计增删，重复行按出现次数消化。
+
+    行键取可哈希规范化形式（二进制列为 dict 值）；明细只物化展示上限内的条目。
+    """
     left_index = {c: i for i, c in enumerate(left_rows.columns)}
     right_index = {c: i for i, c in enumerate(right_rows.columns)}
-    left_counter = Counter(tuple(row[left_index[c]] for c in shared) for row in left_rows.rows)
-    right_counter = Counter(tuple(row[right_index[c]] for c in shared) for row in right_rows.rows)
+    left_counter: Counter[tuple[str, ...]] = Counter()
+    right_counter: Counter[tuple[str, ...]] = Counter()
+    left_raw: dict[tuple[str, ...], list[Any]] = {}
+    right_raw: dict[tuple[str, ...], list[Any]] = {}
+    for row in left_rows.rows:
+        values = [row[left_index[c]] for c in shared]
+        h = _hashable_values(values)
+        left_counter[h] += 1
+        left_raw[h] = values
+    for row in right_rows.rows:
+        values = [row[right_index[c]] for c in shared]
+        h = _hashable_values(values)
+        right_counter[h] += 1
+        right_raw[h] = values
     added = right_counter - left_counter
     removed = left_counter - right_counter
 
+    total = sum(added.values()) + sum(removed.values())
     details: list[dict[str, Any]] = []
-    for values, count in sorted(added.items(), key=lambda item: repr(item[0])):
-        row = dict(zip(shared, values, strict=True))
-        details.extend({"key": "row", "kind": "added", "left": None, "right": row} for _ in range(count))
-    for values, count in sorted(removed.items(), key=lambda item: repr(item[0])):
-        row = dict(zip(shared, values, strict=True))
-        details.extend({"key": "row", "kind": "removed", "left": row, "right": None} for _ in range(count))
-    return [sum(added.values()), sum(removed.values()), 0], details
+    for kind, counter, raw_map in (("added", added, right_raw), ("removed", removed, left_raw)):
+        for h, count in sorted(counter.items()):
+            projected = dict(zip(shared, raw_map[h], strict=True))
+            for _ in range(count):
+                if len(details) >= DETAIL_CAP:
+                    break
+                entry: dict[str, Any] = {"key": "row", "kind": kind, "left": None, "right": None}
+                entry["right" if kind == "added" else "left"] = projected
+                details.append(entry)
+    return [sum(added.values()), sum(removed.values()), 0], details, total > DETAIL_CAP
 
 
 def live_row_reader(conn: Any) -> RowReader:

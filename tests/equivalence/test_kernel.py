@@ -431,3 +431,68 @@ class TestDataFace:
         assert finding.added == 25
         assert len(finding.details) < finding.added
         assert finding.truncated is True
+
+    def test_binary_primary_key_rows_comparable(self) -> None:
+        """二进制列（json_safe_value 归一为 dict）进行键不得崩溃（VARBINARY 主键合法 schema）。"""
+        binary_pk = IndexDef(
+            name="PRIMARY",
+            unique=True,
+            parts=[IndexPart(seq=1, column="id", sub_part=None, direction="A", expression=None)],
+        )
+        columns = [_column("id", "varbinary(16)")]
+        left_table = _table("sealed", columns=columns, indexes=[binary_pk])
+        right_table = _table("sealed", columns=[_column("id", "varbinary(16)")], indexes=[binary_pk])
+        _sample(left_table, ["id"], [[{"$binary": "aa"}], [{"$binary": "bb"}]])
+        _sample(right_table, ["id"], [[{"$binary": "bb"}], [{"$binary": "cc"}]])
+        left = DatabaseInventory(
+            name="shop", charset="utf8mb4", collation="utf8mb4_0900_ai_ci", tables={"sealed": left_table}
+        )
+        right = DatabaseInventory(
+            name="shop", charset="utf8mb4", collation="utf8mb4_0900_ai_ci", tables={"sealed": right_table}
+        )
+        report = compare_states(
+            _snapshot_side(_snapshot(left)),
+            _snapshot_side(_snapshot(right), display="right.json"),
+            with_data=True,
+        )
+        finding = report.data["shop"][0]
+        assert finding.anchor == "primary_key"
+        assert finding.removed == 1 and finding.added == 1 and finding.changed == 0
+        assert finding.details[0]["key"].startswith("id=")
+
+    def test_binary_column_without_primary_key_multiset(self) -> None:
+        """无主键表含二进制列：多集对照同样不得因 dict 不可哈希崩溃。"""
+        columns = [_column("payload", "varbinary(8)")]
+        left_table = _table("blobs", columns=columns, indexes=[])
+        right_table = _table("blobs", columns=[_column("payload", "varbinary(8)")], indexes=[])
+        _sample(left_table, ["payload"], [[{"$binary": "00"}], [{"$binary": "01"}]])
+        _sample(right_table, ["payload"], [[{"$binary": "01"}]])
+        left = DatabaseInventory(
+            name="shop", charset="utf8mb4", collation="utf8mb4_0900_ai_ci", tables={"blobs": left_table}
+        )
+        right = DatabaseInventory(
+            name="shop", charset="utf8mb4", collation="utf8mb4_0900_ai_ci", tables={"blobs": right_table}
+        )
+        report = compare_states(
+            _snapshot_side(_snapshot(left)),
+            _snapshot_side(_snapshot(right), display="right.json"),
+            with_data=True,
+        )
+        finding = report.data["shop"][0]
+        assert finding.added == 0 and finding.removed == 1 and finding.changed == 0
+
+    def test_details_materialized_up_to_cap_only(self) -> None:
+        """明细只物化展示上限条目（构造期截断），计数与截断标注保持全量口径。"""
+        left = _inventory()
+        right = _inventory()
+        _sample(left.tables["orders"], ["id"], [[n] for n in range(1, 26)])
+        _sample(right.tables["orders"], ["id"], [[n] for n in range(1, 51)])
+        report = compare_states(
+            _snapshot_side(_snapshot(left)),
+            _snapshot_side(_snapshot(right), display="right.json"),
+            with_data=True,
+        )
+        finding = report.data["shop"][0]
+        assert finding.added == 25
+        assert len(finding.details) == 20  # DETAIL_CAP
+        assert finding.truncated is True

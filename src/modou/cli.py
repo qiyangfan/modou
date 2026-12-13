@@ -275,10 +275,14 @@ def compare(
     with_data: bool = typer.Option(
         False, "--with-data", help="Compare table rows; both sides need data evidence (samples or live)."
     ),
-    host: MysqlHostOption = None,
-    port: MysqlPortOption = None,
-    user: MysqlUserOption = None,
-    password: MysqlPasswordOption = None,
+    host: str | None = typer.Option(None, "--host", help="MySQL host (overrides DSNs on BOTH sides)."),
+    port: int | None = typer.Option(
+        None, "--port", min=1, max=65535, help="MySQL port (overrides DSNs on BOTH sides)."
+    ),
+    user: str | None = typer.Option(None, "--user", help="MySQL user (overrides DSNs on BOTH sides)."),
+    password: str | None = typer.Option(
+        None, "--password", help="MySQL password (overrides DSNs on BOTH sides; env: MOUDO_MYSQL_PASSWORD)."
+    ),
     report_json: Path | None = typer.Option(None, "--report-json", help="Write machine-readable report to file."),
 ) -> None:
     """Two-state equivalence check: structure by default, row-level data with --with-data.

@@ -29,7 +29,7 @@ from modou.replay.replay import ReplayError, ReplayResult, replay_statements
 from modou.replay.splitter import split_statements
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_database_inventory, read_meta
-from modou.snapshot.model import DatabaseInventory, Snapshot, snapshot_from_json
+from modou.snapshot.model import DatabaseInventory, Snapshot, SnapshotMeta, snapshot_from_json
 from modou.snapshot.restore import restore_snapshot
 
 DEFAULT_IMAGE = "mysql:8.4"
@@ -133,15 +133,17 @@ def _merge_on_shadows(
     artifact = assemble_artifact(_header(changeset_dir, spec, pack, synthesis), synthesis)
     # 影子 B：同种子重建 → 执行产物（P2）
     meta_b, artifact_replay = _build_artifact_state(params_b, spec, artifact, default_database)
-    # 验证门槛：P2（种子 + 产物）≡ P1（种子 + 变更集），结构 + 数据逐行全等才落盘
-    compare_report = _verify_shadows(params_a, params_b, meta_a, meta_b, p1)
-
     note = ""
-    passed = compare_report.exit_code == 0
+    compare_report: CompareReport | None = None
     if artifact_replay.error is not None:
-        # 产物自身执行失败 = 验证不通过（生成物问题，退出码 1 而非 2）
-        passed = False
+        # 产物自身执行失败 = 验证不通过（生成物问题，退出码 1 而非 2）；
+        # 门槛对照无需进行——其结论必被本错误取代（报告 findings=None + note）
         note = f"产物执行失败：{_replay_error_text('artifact', artifact_replay.error)}"
+        passed = False
+    else:
+        # 验证门槛：P2（种子 + 产物）≡ P1（种子 + 变更集），结构 + 数据逐行全等才落盘
+        compare_report = _verify_shadows(params_a, params_b, meta_a, meta_b, p1)
+        passed = compare_report.exit_code == 0
 
     if passed:
         try:
@@ -156,13 +158,13 @@ def _merge_on_shadows(
         output_path=output_path,
         written=passed,
         synthesis=synthesis,
-        verification=_verification_payload(None if note else compare_report, note),
+        verification=_verification_payload(compare_report, note),
     )
 
 
 def _build_target_state(
     params: Any, spec: PreviousSpec, pack: PackResult, default_database: str | None
-) -> tuple[Any, dict[str, DatabaseInventory], dict[str, DatabaseInventory]]:
+) -> tuple[SnapshotMeta, dict[str, DatabaseInventory], dict[str, DatabaseInventory]]:
     """影子库上构建目标态：种子 → P0 内省 → 回放变更集 → P1 内省。
 
     种子会话与回放会话分离：restore 残留当前库会掩盖缺参错误。
@@ -190,7 +192,7 @@ def _build_target_state(
 
 def _build_artifact_state(
     params: Any, spec: PreviousSpec, artifact: str, default_database: str | None
-) -> tuple[Any, ReplayResult]:
+) -> tuple[SnapshotMeta, ReplayResult]:
     """影子库上构建产物态：同种子重建 → 执行净效果产物。"""
     conn = params.connect()
     try:
@@ -211,7 +213,11 @@ def _build_artifact_state(
 
 
 def _verify_shadows(
-    params_a: Any, params_b: Any, meta_a: Any, meta_b: Any, p1: dict[str, DatabaseInventory]
+    params_a: Any,
+    params_b: Any,
+    meta_a: SnapshotMeta,
+    meta_b: SnapshotMeta,
+    p1: dict[str, DatabaseInventory],
 ) -> CompareReport:
     """P2 内省 + P2 ≡ P1 全维度等价判定（数据逐行，双侧实时库）。"""
     conn_p1 = params_a.connect()
@@ -227,15 +233,15 @@ def _verify_shadows(
 def _verify_equivalence(
     conn_p1: Connection,
     conn_p2: Connection,
-    meta_a: Any,
-    meta_b: Any,
+    meta_a: SnapshotMeta,
+    meta_b: SnapshotMeta,
     p1: dict[str, DatabaseInventory],
-    p2: dict[str, DatabaseInventory] | None = None,
+    p2: dict[str, DatabaseInventory],
 ) -> CompareReport:
     """构造两侧实时状态并做全维度等价判定（P2 为左、P1 为右）。"""
     p2_side = SideState.from_live(
         meta=meta_b,
-        databases=p2 if p2 is not None else {},
+        databases=p2,
         display="shadow:P2（种子+产物）",
         reader=live_row_reader(conn_p2),
     )
@@ -287,7 +293,7 @@ def _sha16(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:16]
 
 
-def _compatibility_errors(spec: PreviousSpec, shadow_meta: Any) -> list[str]:
+def _compatibility_errors(spec: PreviousSpec, shadow_meta: SnapshotMeta) -> list[str]:
     """快照种子校验影子版本系列与大小写参数；SQL 目录种子只校验 8.0 地板。"""
     if spec.snapshot is not None:
         return replay_env.compatibility_errors(spec.snapshot.meta, shadow_meta)
