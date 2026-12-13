@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -254,6 +255,113 @@ def verify(
     if report_json is not None:
         _write_json_report(report_json, attach_ai_opinions(outcome.report_json, opinions))
     typer.echo(outcome.render() + render_opinions_section(opinions))
+    raise typer.Exit(code=outcome.exit_code)
+
+
+# ── 等价：compare ────────────────────────────────────────────────────────
+
+
+def _is_live_dsn(value: str) -> bool:
+    return "://" in value
+
+
+@app.command()
+def compare(
+    left: str = typer.Option(..., "--left", help="Left state: snapshot JSON path or mysql:// DSN."),
+    right: str = typer.Option(..., "--right", help="Right state: snapshot JSON path or mysql:// DSN."),
+    database: list[str] | None = typer.Option(
+        None, "--database", "-d", help="Databases to compare (required when a side is a live DSN; repeatable)."
+    ),
+    with_data: bool = typer.Option(
+        False, "--with-data", help="Compare table rows; both sides need data evidence (samples or live)."
+    ),
+    host: MysqlHostOption = None,
+    port: MysqlPortOption = None,
+    user: MysqlUserOption = None,
+    password: MysqlPasswordOption = None,
+    report_json: Path | None = typer.Option(None, "--report-json", help="Write machine-readable report to file."),
+) -> None:
+    """Two-state equivalence check: structure by default, row-level data with --with-data.
+
+    Exit 0=equivalent (data face explicitly annotated when not examined), 1=differences,
+    2=environment or input error. Unlike verify, no changeset or expected state is involved.
+    """
+    from modou.equivalence import compare_states, compare_to_json, render_compare_text, resolve_side
+
+    databases = list(dict.fromkeys(database)) if database else []
+    if (_is_live_dsn(left) or _is_live_dsn(right)) and not databases:
+        _cli_fail("--database is required when a side is a live DSN")
+
+    def _close(conn: pymysql.connections.Connection | None) -> None:
+        if conn is not None:
+            conn.close()
+
+    try:
+        with contextlib.ExitStack() as stack:
+            left_side, left_conn = resolve_side(
+                left, "left", databases, allow_prompt=True, host=host, port=port, user=user, password=password
+            )
+            stack.callback(_close, left_conn)
+            right_side, right_conn = resolve_side(
+                right, "right", databases, allow_prompt=True, host=host, port=port, user=user, password=password
+            )
+            stack.callback(_close, right_conn)
+            report = compare_states(left_side, right_side, with_data=with_data, databases=databases or None)
+    except (pymysql.err.MySQLError, OSError, ValueError) as exc:
+        _cli_fail(f"compare failed: {exc}", exc)
+
+    if report_json is not None:
+        _write_json_report(report_json, compare_to_json(report))
+    typer.echo(render_compare_text(report))
+    raise typer.Exit(code=report.exit_code)
+
+
+# ── 净效果：merge ────────────────────────────────────────────────────────
+
+
+@app.command()
+def merge(
+    changeset_dir: Path = typer.Argument(..., help="Changeset directory (V<seq>__<desc>.sql + manifest.txt)."),
+    previous: Path = typer.Option(
+        ..., "--previous", help="Previous state: snapshot JSON or a directory of .sql files (name order)."
+    ),
+    output: Path = typer.Option(..., "--output", "-o", help="Net-effect SQL file (must not exist; never overwritten)."),
+    default_database: str | None = typer.Option(
+        None, "--default-database", help="Default database for statements without USE/qualification."
+    ),
+    image: str | None = typer.Option(None, "--image", help="Shadow image (default: mysql:<previous version series>)."),
+    container_cli: str | None = typer.Option(
+        None, "--container-cli", help="Container CLI (podman/docker; auto-detect)."
+    ),
+    allow_legacy_names: bool = typer.Option(
+        False, "--allow-legacy-names", help="Admit non-V-named .sql files (legacy directory)."
+    ),
+    keep_container: bool = typer.Option(
+        False, "--keep-container", help="Keep both shadow containers for troubleshooting."
+    ),
+    report_json: Path | None = typer.Option(None, "--report-json", help="Write machine-readable report to file."),
+) -> None:
+    """Generate a net-effect SQL file by dual replay + introspection diff (ADR-0010).
+
+    The artifact must pass the full-dimension equivalence gate (seed + artifact ≡ seed +
+    changeset) before it is written; verification failure keeps the scene in the report and
+    writes nothing. Existing deliverables are read-only; an existing target file is refused.
+    """
+    from modou.merge import merge_to_json, run_merge
+
+    outcome = run_merge(
+        changeset_dir,
+        previous,
+        output,
+        default_database=default_database,
+        image=image,
+        container_cli=container_cli,
+        allow_legacy_names=allow_legacy_names,
+        keep_container=keep_container,
+    )
+    if report_json is not None:
+        _write_json_report(report_json, merge_to_json(outcome.report))
+    typer.echo(outcome.render())
     raise typer.Exit(code=outcome.exit_code)
 
 

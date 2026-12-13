@@ -87,6 +87,37 @@ modou patrol summarize --drift drift.json --unused unused.json \
     --report-json summary.json
 ```
 
+## 5. 两态等价与净效果(compare + merge)——状态证明与深度合并
+
+verify 证「执行忠实度」,compare 证「两个状态是否等价」——回滚验收、灾备恢复、
+交付件审计都用它;merge 把「上一状态 → 当前终态」压成净效果增量(建了又拆的
+中间对象不进产物),深度合并见 [ADR-0010](adr/ADR-0010-deep-merge-via-dual-replay.md)。
+
+```bash
+# 两态等价:快照对快照(缺省只比结构面,报告显式标注数据面覆盖)
+modou compare --left before.json --right after.json --report-json cmp.json
+
+# 实时库对快照 + 数据面逐行对照(--with-data;实时侧必须 -d 指定库)
+modou compare --left mysql://user:pass@host:3306 -d 库名 \
+    --right after.json --with-data
+```
+
+退出码契约(可作 CI 卡点):**0** = 等价(数据面未对照时报告写明
+「结构等价、数据未验证」,措辞不越权);**1** = 存在差异(结构或数据);
+**2** = 环境或输入错误。
+
+```bash
+# 净效果生成:上一状态(快照或 SQL 目录)+ 当前变更集 → 净效果增量脚本
+# 生成物必须先通过「种子 + 产物 ≡ 种子 + 变更集」的全维度等价验证才落盘
+modou merge my-changeset/ --previous prev.json -o net-effect.sql \
+    --report-json merge.json
+```
+
+merge 的产物只含净效果 DDL(新表取终态定义、变更表按五面差异发 ALTER、
+消失对象删除)与原变更的数据语句(按原顺序,零行 UPDATE 原样保留,仅过滤
+作用于终态不存在表的语句);验证不通过不落盘并保留差异明细;同一输入重复
+生成的 DDL 部分字节一致。既有交付文件只读,目标文件已存在时拒绝覆盖。
+
 ## 下一步
 
 - 变更集规范:[changeset-spec.md](changeset-spec.md)

@@ -112,6 +112,136 @@ class TestSnapshotCaptureTool:
         assert "scheme" in message.lower()
 
 
+class TestCompareTool:
+    @staticmethod
+    def _snapshot_file(tmp_path, name: str, *, comment: str = "") -> str:
+        from modou.snapshot.model import DatabaseInventory, Snapshot, SnapshotMeta, TableDef, snapshot_to_json
+
+        inventory = DatabaseInventory(
+            name="shop",
+            charset="utf8mb4",
+            collation="utf8mb4_0900_ai_ci",
+            tables={
+                "orders": TableDef(
+                    name="orders",
+                    engine="InnoDB",
+                    collation="utf8mb4_0900_ai_ci",
+                    comment=comment,
+                    create_options="",
+                    ddl="CREATE TABLE `orders` (`id` int NOT NULL, PRIMARY KEY (`id`))",
+                    columns=[],
+                    indexes=[],
+                )
+            },
+        )
+        snapshot = Snapshot(
+            format_version=2,
+            tool_version="t",
+            captured_at="c",
+            meta=SnapshotMeta("8.4.6", "MySQL", "utf8mb4", "utf8mb4_0900_ai_ci", 0, ""),
+            databases={"shop": inventory},
+        )
+        path = tmp_path / name
+        path.write_text(snapshot_to_json(snapshot), encoding="utf-8")
+        return str(path)
+
+    def test_compare_identical_snapshots_exit_ok(self, tmp_path) -> None:
+        left = self._snapshot_file(tmp_path, "l.json")
+        right = self._snapshot_file(tmp_path, "r.json")
+        result = call(_server(), "compare", {"left": left, "right": right})
+        assert result.data["exit_code"] == 0
+        assert result.data["report"]["data_coverage"]["note"] == "结构等价、数据未验证"
+
+    def test_compare_differences_exit_diff(self, tmp_path) -> None:
+        left = self._snapshot_file(tmp_path, "l.json")
+        right = self._snapshot_file(tmp_path, "r.json", comment="运单表")
+        result = call(_server(), "compare", {"left": left, "right": right})
+        assert result.data["exit_code"] == 1
+        assert result.data["report"]["databases"]["shop"][0]["object_name"] == "orders"
+
+    def test_compare_bad_snapshot_is_tool_error(self, tmp_path) -> None:
+        message = call_expect_error(
+            _server(), "compare", {"left": str(tmp_path / "nope.json"), "right": str(tmp_path / "r.json")}
+        )
+        assert "cannot load left snapshot" in message
+
+
+class TestMergeTool:
+    def test_merge_reports_gate_result_without_tool_error(self, tmp_path, monkeypatch) -> None:
+        """merge 的验证结论随报告返回（不转成工具错误）；落盘成功 exit_code=0。"""
+        import modou.merge.pipeline as pipeline_module
+        from modou.db import MysqlParams
+        from modou.equivalence import TableRows
+        from modou.replay.container import ShadowMySQL
+        from modou.replay.replay import ReplayResult
+        from tests.merge.test_pipeline_offline import (
+            META,
+            P0,
+            P1,
+            FakeConnection,
+            FakeShadow,
+            _changeset,
+            _snapshot_file,
+        )
+
+        state = {"shadows": [FakeShadow("A"), FakeShadow("B")]}
+        monkeypatch.setattr(
+            ShadowMySQL, "start", classmethod(lambda cls, image, cli=None, startup_timeout=180: state["shadows"].pop(0))
+        )
+        monkeypatch.setattr(MysqlParams, "connect", lambda self, **kwargs: FakeConnection())
+        monkeypatch.setattr(pipeline_module, "read_meta", lambda conn: META)
+        monkeypatch.setattr(pipeline_module, "restore_snapshot", lambda conn, snapshot, **kwargs: None)
+        monkeypatch.setattr(
+            pipeline_module, "replay_statements", lambda conn, stmts: ReplayResult(executed_count=len(stmts))
+        )
+        monkeypatch.setattr(
+            pipeline_module,
+            "live_row_reader",
+            lambda conn: lambda db, table: TableRows(columns=["id"], rows=[], anchor="primary_key", source="full"),
+        )
+        calls = {"n": 0}
+
+        def fake_introspect(_conn, _db):
+            inventory = [P0, P1, P1][min(calls["n"], 2)]
+            calls["n"] += 1
+            return inventory
+
+        monkeypatch.setattr(pipeline_module, "read_database_inventory", fake_introspect)
+
+        output = tmp_path / "net.sql"
+        result = call(
+            _server(),
+            "merge",
+            {
+                "changeset_dir": str(_changeset(tmp_path)),
+                "previous": str(_snapshot_file(tmp_path / "prev.json")),
+                "output": str(output),
+                "default_database": "shop",
+            },
+        )
+        assert result.data["exit_code"] == 0
+        assert result.data["report"]["output"]["written"] is True
+        assert output.exists()
+
+    def test_merge_existing_output_refused(self, tmp_path, monkeypatch) -> None:
+        from tests.merge.test_pipeline_offline import _changeset, _snapshot_file
+
+        output = tmp_path / "net.sql"
+        output.write_text("keep", encoding="utf-8")
+        result = call(
+            _server(),
+            "merge",
+            {
+                "changeset_dir": str(_changeset(tmp_path)),
+                "previous": str(_snapshot_file(tmp_path / "prev.json")),
+                "output": str(output),
+            },
+        )
+        assert result.data["exit_code"] == 2
+        assert "overwrite" in result.data["report"]["env_errors"][0]
+        assert output.read_text(encoding="utf-8") == "keep"
+
+
 class TestStdioOnly:
     def test_server_process_opens_no_listening_socket(self) -> None:
         """构建并列举工具时不得出现监听套接字。"""

@@ -20,6 +20,17 @@ class PasswordUnavailableError(Exception):
     """缺失口令且不允许交互提示（MCP），映射为工具错误。"""
 
 
+def mask_dsn(dsn: str) -> str:
+    """脱敏 DSN 口令，用于报告与日志展示；无口令时原样返回。"""
+    parsed = urlparse(dsn if "://" in dsn else f"mysql://{dsn}")
+    if parsed.password is None:
+        return dsn
+    host = parsed.hostname or ""
+    port = f":{parsed.port}" if parsed.port else ""
+    user = unquote(parsed.username) if parsed.username else ""
+    return f"{parsed.scheme or 'mysql'}://{user}:***@{host}{port}"
+
+
 def resolve_params(
     dsn: str | None,
     host: str | None,

@@ -73,16 +73,38 @@ def build_sample_sql(database: str, table: TableDef, *, limit: int) -> str:
     if not key_parts:
         raise NoPrimaryKeyError(f"table {database}.{table.name} has no usable primary key")
 
+    return _stable_scan_sql(database, table, key_parts, f" LIMIT {int(limit)}")
+
+
+def build_full_scan_sql(database: str, table: TableDef) -> str:
+    """构造全表稳定序读取 SQL（两态等价数据面，覆盖全表不截断）。
+
+    有主键按主键序，无主键按全列序（配合多集对照）；排除生成列，与采样列口径一致。
+    """
+    if not table.columns:
+        raise NoPrimaryKeyError(f"table {database}.{table.name} has no column metadata")
+    primary = next((idx for idx in table.indexes if idx.name == "PRIMARY"), None)
+    key_parts = _orderable_key_parts(primary.parts) if primary else []
+    if key_parts:
+        return _stable_scan_sql(database, table, key_parts, "")
+    all_columns = [col.name for col in table.columns if not col.generation_expression]
+    if not all_columns:
+        raise NoPrimaryKeyError(f"table {database}.{table.name} has only generated columns")
+    return _stable_scan_sql(database, table, all_columns, "")
+
+
+def _stable_scan_sql(database: str, table: TableDef, order_by: list[str], suffix: str) -> str:
+    """稳定序读取 SQL 的单一拼装点；库名/表名/列名经 quote 反引号转义。"""
+
     def quote(name: str) -> str:
         return "`" + name.replace("`", "``") + "`"
 
     sample_columns = [col for col in table.columns if not col.generation_expression]
     columns = ", ".join(quote(col.name) for col in sample_columns)
-    order = ", ".join(quote(part) + " ASC" for part in key_parts)
+    order = ", ".join(quote(part) + " ASC" for part in order_by)
     db = quote(database)
     tbl = quote(table.name)
-    # 库/表/列名均经 quote 反引号转义，limit 强转整数，无外部取值。
-    return f"SELECT {columns} FROM {db}.{tbl} ORDER BY {order} LIMIT {int(limit)}"  # noqa: S608
+    return f"SELECT {columns} FROM {db}.{tbl} ORDER BY {order}{suffix}"  # noqa: S608
 
 
 def build_index_prefix(column_type: str) -> str:

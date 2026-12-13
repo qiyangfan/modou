@@ -50,6 +50,8 @@ def _register_tools(mcp: FastMCP) -> None:
     command_help = cli_command_map()
     _register_pack(mcp, command_help)
     _register_verify(mcp, command_help)
+    _register_compare(mcp, command_help)
+    _register_merge(mcp, command_help)
     _register_snapshot_capture(mcp, command_help)
     _register_optimize(mcp, command_help)
     _register_lint(mcp, command_help)
@@ -171,6 +173,115 @@ def _verify_opinions(
         default_database=default_database,
         allow_legacy_names=allow_legacy_names,
     )
+
+
+def _register_compare(mcp: FastMCP, command_help: dict[str, str]) -> None:
+    @mcp.tool(
+        name="compare",
+        description=command_help["compare"],
+    )
+    def compare(
+        left: str,
+        right: str,
+        database: list[str] | None = None,
+        with_data: bool = False,
+        host: str | None = None,
+        port: int | None = None,
+        user: str | None = None,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        """Two-state equivalence check: structure by default, row-level data with with_data."""
+        report = _run_compare(left, right, database, with_data, host, port, user, password)
+        return {"exit_code": report["exit_code"], "report": report}
+
+
+def _run_compare(
+    left: str,
+    right: str,
+    database: list[str] | None,
+    with_data: bool,
+    host: str | None,
+    port: int | None,
+    user: str | None,
+    password: str | None,
+) -> dict[str, Any]:
+    """compare 内核编排（CLI 同源）；环境/输入错误翻译为工具错误。"""
+    from modou.equivalence import compare_states, compare_to_json
+
+    databases = list(dict.fromkeys(database)) if database else []
+    left_side, left_conn = _compare_side(left, "left", databases, host, port, user, password)
+    try:
+        right_side, right_conn = _compare_side(right, "right", databases, host, port, user, password)
+    except BaseException:
+        if left_conn is not None:
+            left_conn.close()
+        raise
+    try:
+        report = compare_states(left_side, right_side, with_data=with_data, databases=databases or None)
+    except ToolError:
+        raise
+    except Exception as exc:
+        raise ToolError(f"compare failed: {exc}") from exc
+    finally:
+        for conn in (left_conn, right_conn):
+            if conn is not None:
+                conn.close()
+    return compare_to_json(report)
+
+
+def _compare_side(
+    value: str,
+    label: str,
+    databases: list[str],
+    host: str | None,
+    port: int | None,
+    user: str | None,
+    password: str | None,
+) -> tuple[Any, Any]:
+    """单侧状态解析（内核单源），错误翻译为工具错误。"""
+    from modou.equivalence import resolve_side
+    from modou.params import PasswordUnavailableError
+
+    try:
+        return resolve_side(
+            value, label, databases, allow_prompt=False, host=host, port=port, user=user, password=password
+        )
+    except (PasswordUnavailableError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:
+        raise ToolError(f"cannot resolve {label}: {exc}") from exc
+
+
+def _register_merge(mcp: FastMCP, command_help: dict[str, str]) -> None:
+    @mcp.tool(
+        name="merge",
+        description=command_help["merge"],
+    )
+    def merge(
+        changeset_dir: str,
+        previous: str,
+        output: str,
+        default_database: str | None = None,
+        image: str | None = None,
+        container_cli: str | None = None,
+        allow_legacy_names: bool = False,
+        keep_container: bool = False,
+    ) -> dict[str, Any]:
+        """Generate a net-effect SQL file by dual replay + introspection diff (ADR-0010)."""
+        from modou.merge import run_merge
+
+        # 报告与退出码是结论数据，不转成工具错误；目标已存在等拒绝也随报告返回
+        outcome = run_merge(
+            Path(changeset_dir),
+            Path(previous),
+            Path(output),
+            default_database=default_database,
+            image=image,
+            container_cli=container_cli,
+            allow_legacy_names=allow_legacy_names,
+            keep_container=keep_container,
+        )
+        return {"exit_code": outcome.exit_code, "report": outcome.report_json}
 
 
 def _register_snapshot_capture(mcp: FastMCP, command_help: dict[str, str]) -> None:

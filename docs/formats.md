@@ -229,7 +229,15 @@ SHOW CREATE TABLE / VIEW / PROCEDURE / FUNCTION / TRIGGER / EVENT <db>.<obj>;
 - `modou patrol unused-indexes`：0=报告产出（建议性输出）；2=环境或输入错误
   （performance_schema 关闭、连接失败、快照不可读）。1 不使用；
 - `modou patrol slowlog`：0=报告产出；2=环境或输入错误（文件不可读）。数值损坏
-  的日志条目跳过并计数（skipped_lines），不构成输入错误。1 不使用。
+  的日志条目跳过并计数（skipped_lines），不构成输入错误。1 不使用；
+- `modou compare`：0=两态等价（数据面未对照时报告显式标注「结构等价、数据未验证」，
+  退出码仍为 0——0 的语义是「已检查的维度无差异」）；1=存在差异（结构面或数据面
+  任一差异）；2=环境或输入错误（快照不可读、DSN 连接失败、live 侧未指定
+  `--database`）；
+- `modou merge`：0=净效果生成、等价验证通过并落盘；1=等价验证不通过（P2 与 P1
+  存在任一结构或数据差异，产物不落盘，报告携带差异明细）；2=环境或输入错误
+  （变更集校验失败、种子不可读或与影子库不兼容、回放失败、容器不可用、目标文件
+  已存在拒绝覆盖）。
 
 ## 采集口径与限制
 
@@ -313,6 +321,113 @@ SHOW CREATE TABLE / VIEW / PROCEDURE / FUNCTION / TRIGGER / EVENT <db>.<obj>;
     "slowlog": { "exit_code": 0, "entries_parsed": 42, "fingerprints": 3,
                  "top": [ { "fingerprint", "count", "query_time_total", "rows_examined_total" } ] } } }
 // exit_code 取已加载信号的最严重档；样本 SQL 不进摘要
+```
+
+## 两态等价报告（report_kind = compare，report_version = 1）
+
+`modou compare --report-json` 产出（v0.6 增补，ADR-0011）。两态等价与验收
+（verify）语义并列不互充：本报告判定的是**两个状态**，无变更集、无期望态语义；
+两侧取值键为 `left` / `right`（不得复用 verify 的 expected/actual 措辞）。
+
+```jsonc
+{
+  "report_version": 1,
+  "report_kind": "compare",
+  "generated_at": "...",
+  "exit_code": 0,                       // 0=等价 1=存在差异 2=环境或输入错误
+  "env_errors": [],
+  "left":  { "kind": "snapshot", "source": "before.json" },   // kind: snapshot / live
+  "right": { "kind": "live", "source": "mysql://u***@host:3306" },  // DSN 密码脱敏
+  "data_coverage": {                    // 数据面覆盖标注（措辞不越权的落点）
+    "status": "compared",               // compared / not_examined
+    "scope": "full",                    // full（双实时库逐行全表）/ sample（快照采样行对照）；
+                                        // status=not_examined 时为 null
+    "note": ""                          // not_examined 时必为非空中文限定语：结构面无差异时
+                                        // 恒为「结构等价、数据未验证」，否则写明原因
+  },
+  "summary": {
+    "structure_differences": 2,         // 结构面结论条数（对象 × 类别聚合）
+    "data_differences": 1,              // 数据面存在行差异的表数
+    "databases_with_findings": 1
+  },
+  "databases": {                        // 结构面结论（粒度与 patrol_drift 一致）
+    "<库名>": [
+      { "object_type": "table",         // database/table/view/procedure/function/trigger/event
+        "object_name": "orders",
+        "category": "changed",          // added / removed / changed（以 left 为参照）
+        "dimensions": ["columns"],
+        "details": [ { "dimension", "path", "left", "right" } ] }
+    ]
+  },
+  "data": {                             // 数据面结论（仅被对照过的表在场；无差异的表不出现在结论里，
+                                        // 覆盖事实由 data_coverage 表达）
+    "<库名>": [
+      { "table": "orders",
+        "scope": "full",                // full / sample（任一侧为快照采样即 sample）
+        "anchor": "primary_key",        // primary_key / whole_row（无主键表按全列对照并标注）
+        "rows_left": 100, "rows_right": 102,
+        "added": 2, "removed": 0, "changed": 1,   // 计数恒为全量口径（读取不截断）
+        "truncated": false,             // details 展示截断标注（每表上限 20 条）
+        "details": [ { "key": "id=42", "kind": "added",     // added / removed / changed
+                       "left": null, "right": { "id": 42, "name": "x" } } ],
+        "note": "" }                    // 「无稳定锚点」「列集按交集对照」等限定语
+    ]
+  }
+}
+```
+
+对照口径：结构面复用两方 diff 的对象分类与归一（空白归一、AUTO_INCREMENT 剥离、
+DEFINER 剥离）；数据面仅当两侧都具备数据证据（实时库 + `--with-data`，或快照采样
+行）才对照，按主键稳定序全量读取（无主键表按全列排序、多集对照并标注「无稳定锚点」）。
+退出码多库聚合取最严重档：2 > 1 > 0。
+
+## 净效果合并报告（report_kind = merge，report_version = 1）
+
+`modou merge --report-json` 产出（v0.6 增补，ADR-0010）。双态回放（P0 种子 →
+应用变更集得 P1）+ 内省对照生成净效果 DDL，DML 原序保留；生成物必须通过与目标态
+（P2 = 同种子重建 + 执行产物 vs P1）的全维度等价判定才落盘。
+
+```jsonc
+{
+  "report_version": 1,
+  "report_kind": "merge",
+  "generated_at": "...",
+  "exit_code": 0, // 0=验证通过已落盘 1=验证不通过未落盘 2=环境或输入错误
+  "env_errors": [],
+  "output": { "path": "out.sql", "written": true }, // 目标文件已存在时拒绝覆盖（退出码 2）
+  "changeset": { "dir": "my-changeset", "files": 3, "statements": 12 },
+  "previous": {
+    "kind": "snapshot", // snapshot / sql_dir
+    "source": "prev.json",
+    "fingerprint": "9f86d081884c7d65",
+  }, // 种子指纹（sha256 前 16 位），应用前置
+  "artifact": {
+    "ddl_statements": 4,
+    "dml_statements": 3,
+    "databases": ["shop"],
+    "tables_created": 1,
+    "tables_altered": 1,
+    "tables_dropped": 1,
+    "objects_changed": 0,
+  }, // 视图/过程/函数/触发器/事件的增删改合计
+  "filtered_dml": [
+    {
+      "source_file": "V03__backfill.sql",
+      "statement_index": 31,
+      "sql": "UPDATE ...",
+      "reason": "retired_table",
+    },
+  ], // 作用于终态不存在表的 DML
+  "verification": {
+    // 强制等价门槛结论（复用 compare 内核）
+    "passed": true,
+    "structure_differences": 0,
+    "data_differences": 0,
+    "data_scope": "full", // 双影子库逐行全表对照
+    "note": "", // 产物执行失败等门槛期异常的说明（正常为空）
+    "findings": null, // passed=false 时为 compare 同构的 databases/data 结论
+  },
+}
 ```
 
 ## AI 观点区（ai_opinions，v0.5，各车道报告「只增不改」）

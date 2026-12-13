@@ -10,6 +10,8 @@ from typing import Any
 
 from modou.changeset.pack import StatementWarning
 from modou.diff.threeway import KIND_DRIFT, KIND_MISSING, KIND_WRONG, ObjectConclusion
+from modou.diff.twoway import OBJECT_TYPE_LABELS
+from modou.textutil import one_line as _one_line
 
 REPORT_VERSION = 1
 
@@ -21,16 +23,6 @@ KIND_LABELS: dict[str, str] = {
     KIND_MISSING: "漏执行",
     KIND_WRONG: "错执行",
     KIND_DRIFT: "历史漂移",
-}
-
-OBJECT_TYPE_LABELS: dict[str, str] = {
-    "database": "库",
-    "table": "表",
-    "view": "视图",
-    "procedure": "存储过程",
-    "function": "函数",
-    "trigger": "触发器",
-    "event": "事件",
 }
 
 
@@ -160,8 +152,3 @@ def _append_summary(total_by_kind: dict[str, int], lines: list[str]) -> None:
     counts = " · ".join(f"{label} {total_by_kind[kind]}" for kind, label in KIND_LABELS.items())
     lines.append("")
     lines.append(f"── 汇总（{counts}）──")
-
-
-def _one_line(text: str, limit: int = 160) -> str:
-    collapsed = " ".join(text.split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 3] + "..."

@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pymysql.connections
 
-from modou.changeset.pack import pack_changeset
+from modou.changeset.pack import pack_changeset, split_packed
 from modou.replay.replay import replay_statements
-from modou.replay.splitter import split_statements
 from tests.conftest import unique_db
 
 
@@ -20,7 +19,8 @@ def make_changeset(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 def packed_statements(changeset_dir: Path) -> list[str]:
-    return split_statements(pack_changeset(changeset_dir).packed_sql)
+    # M-005：产物前导不计入语句序号，回放口径与 verify 同源（split_packed）
+    return split_packed(pack_changeset(changeset_dir).packed_sql)
 
 
 def test_replay_applies_changeset_in_order(mysql_conn: pymysql.connections.Connection, tmp_path: Path) -> None:
