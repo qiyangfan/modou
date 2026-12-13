@@ -183,6 +183,13 @@ def _secondary_index_count(tree: exp.Expr) -> int:
     return count
 
 
+def _in_null_message(node: exp.In) -> str:
+    """ARG.004 的命中提示，按列表是否混有非 NULL 值区分三值逻辑结果。"""
+    if all(isinstance(e, exp.Null) for e in node.expressions):
+        return "IN 列表只含 NULL 字面量：条件恒不为真"
+    return "IN 列表含 NULL 字面量：有匹配值时为真，无匹配值时为未知而非假；取反后恒不为真"
+
+
 # ── 规则清单（26 条，顺序即输出顺序）────────────────────────────────────────
 
 RULES: list[Rule] = [
@@ -200,10 +207,10 @@ RULES: list[Rule] = [
     Rule(
         "ARG.004",
         LEVEL_ERROR,
-        "IN (NULL) 恒不为真",
-        "IN 列表中出现 NULL 使整个条件永假，疑似笔误",
+        "IN 列表含 NULL",
+        "IN 列表含 NULL 时结果只会是真或未知，取反后恒不为真；疑似笔误",
         lambda tree, th: [
-            "IN 列表包含 NULL 字面量：条件恒不为真"
+            _in_null_message(node)
             for node in _iter_in(tree)
             if not node.args.get("negate") and any(isinstance(e, exp.Null) for e in node.expressions)
         ],
