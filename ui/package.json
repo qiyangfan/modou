@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@commitlint/cli": "^20.5.3",
+    "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@playwright/test": "^1.65.1",
     "@size-limit/file": "^14.3.0",
@@ -41,7 +41,7 @@
     "stylelint-config-standard": "^41.0.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.71.2",
-    "vite": "^8.3.4",
+    "vite": "^8.4.4",
     "vitest": "^5.0.5"
   },
   "overrides": {
