@@ -331,6 +331,7 @@ def _register_optimize(mcp: FastMCP, command_help: dict[str, str]) -> None:
         container_cli: str | None = None,
         index_count_limit: int = 10,
         keep_container: bool = False,
+        liannu_bin: str | None = None,
     ) -> dict[str, Any]:
         """Analyze slow SQL, propose index/rewrite candidates and verify them on a local shadow MySQL."""
         try:
@@ -349,6 +350,7 @@ def _register_optimize(mcp: FastMCP, command_help: dict[str, str]) -> None:
             advisor_config=config_from_env(dict(os.environ)),
             index_count_limit=index_count_limit,
             keep_container=keep_container,
+            liannu_bin=liannu_bin,
         )
         return {"exit_code": outcome.exit_code, "report": outcome.report_json}
 

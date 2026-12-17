@@ -389,6 +389,9 @@ def optimize(
     index_count_limit: int = typer.Option(
         10, "--index-count-limit", min=1, help="Secondary-index-per-table limit for side-effect warnings."
     ),
+    liannu_bin: str | None = typer.Option(
+        None, "--liannu-bin", help="Optional Liannu 2.0 executable for SELECT security preflight."
+    ),
     keep_container: bool = typer.Option(
         False, "--keep-container", help="Keep the shadow container for troubleshooting."
     ),
@@ -414,6 +417,7 @@ def optimize(
         advisor_config=advisor_config,
         index_count_limit=index_count_limit,
         keep_container=keep_container,
+        liannu_bin=liannu_bin,
     )
 
     if report_json is not None:

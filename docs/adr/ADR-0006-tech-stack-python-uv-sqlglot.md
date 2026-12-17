@@ -28,6 +28,10 @@
 
 ## 修订记录
 
+- **2026-12-14：Liannu 只读预检的边界**。sqlglot 仍是 Modou 内核唯一的 SQL
+  解析器，负责输入校验、lint、候选分析与优化流程。optimize 可显式调用本机
+  Liannu 2.0 CLI，仅在影子库启动前检查 SELECT；不增加 Modou 依赖，不替代
+  sqlglot，也不接入 UPDATE/DELETE 或 lint。未配置 CLI 时保持原行为。
 - **2026-10-18：容器编排事实修订（testcontainers 未采纳）**。影子库生命周期
   实际落地为手搓 podman/docker CLI 编排（`replay/container.py`，150 行）：
   零额外依赖（重依赖红线）、podman/docker 命令面同构、本地与 CI 行为一致；

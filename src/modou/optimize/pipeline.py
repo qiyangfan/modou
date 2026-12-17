@@ -30,6 +30,11 @@ from modou.optimize.explain import (
     parse_explain_tree_actual_ms,
     refresh_statistics,
 )
+from modou.optimize.preflight import (
+    LiannuPreflightBlockedError,
+    LiannuPreflightError,
+    preflight_sql,
+)
 from modou.optimize.report import EXIT_ERROR, EXIT_OK, STATUS_MEASURED, STATUS_UNVERIFIED, render_text, report_to_json
 from modou.optimize.sideeffects import DEFAULT_INDEX_COUNT_LIMIT, check_candidate_side_effects
 from modou.replay import env as replay_env
@@ -203,12 +208,27 @@ def run_optimize(
     index_count_limit: int = DEFAULT_INDEX_COUNT_LIMIT,
     keep_container: bool = False,
     shadow: ShadowMySQL | None = None,
+    liannu_bin: str | None = None,
 ) -> OptimizeOutcome:
     """执行完整优化实证；默认销毁自建容器，注入的容器不接管生命周期。"""
     try:
         analyses = validate_inputs(statements, baseline, default_database=default_database)
     except OptimizeInputError as exc:
         return _error_outcome([], input_errors=exc.errors)
+
+    if liannu_bin is not None:
+        for position, analysis in enumerate(analyses, start=1):
+            if not analysis.is_select:
+                continue
+            try:
+                preflight_sql(analysis.sql, liannu_bin)
+            except LiannuPreflightBlockedError as exc:
+                return _error_outcome(
+                    [],
+                    input_errors=[f"statement #{position}: Liannu preflight blocked: {exc}"],
+                )
+            except LiannuPreflightError as exc:
+                return _error_outcome([f"Liannu preflight failed for statement #{position}: {exc}"])
 
     involved_dbs = sorted({analysis.database for analysis in analyses if analysis.database})
     tables_map = {db: baseline.databases[db].tables for db in involved_dbs if db in baseline.databases}

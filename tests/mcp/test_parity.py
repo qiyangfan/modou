@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("fastmcp", reason="MCP surface tests need the fastmcp dependency")
 
+from typer.testing import CliRunner
+
+from modou.cli import app
 from modou.server import build_mcp_server
 from modou.server.surface_map import (
     EVIDENCE_PRIMITIVES,
@@ -68,6 +73,80 @@ class TestParity:
         descriptions = _tool_descriptions()
         for name, help_text in mapping.items():
             assert descriptions.get(name) == help_text, f"description drift for tool {name}"
+
+    def test_optimize_cli_and_mcp_share_liannu_preflight_arguments(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from modou import cli, server
+        from modou.optimize.pipeline import OptimizeOutcome
+        from modou.snapshot.model import snapshot_to_json
+        from tests.optimize.conftest import make_snapshot
+
+        statements = tmp_path / "slow.sql"
+        statements.write_text("SELECT * FROM orders WHERE user_id = 1\n", encoding="utf-8")
+        baseline = tmp_path / "baseline.json"
+        baseline.write_text(snapshot_to_json(make_snapshot(with_sample=True)), encoding="utf-8")
+        report_path = tmp_path / "cli-report.json"
+        calls: list[tuple[list[str], str | None]] = []
+
+        def fake_optimize(
+            sql_statements: list[str], _baseline, *, liannu_bin: str | None = None, **_kwargs
+        ) -> OptimizeOutcome:
+            calls.append((sql_statements, liannu_bin))
+            return OptimizeOutcome(
+                report={
+                    "exit_code": 2,
+                    "env_errors": ["Liannu preflight failed"],
+                    "input_errors": [],
+                    "advisor": {"configured": False, "model": None, "dropped": []},
+                    "evidence_env": {"note": "", "tables": []},
+                    "databases": {},
+                }
+            )
+
+        monkeypatch.setattr(cli, "run_optimize", fake_optimize)
+        monkeypatch.setattr(server, "run_optimize", fake_optimize)
+        liannu_bin = "/workspace/liannu/target/release/liannu"
+        cli_result = CliRunner().invoke(
+            app,
+            [
+                "optimize",
+                str(statements),
+                "--baseline",
+                str(baseline),
+                "--default-database",
+                "shop",
+                "--liannu-bin",
+                liannu_bin,
+                "--report-json",
+                str(report_path),
+            ],
+        )
+
+        import asyncio
+
+        async def call_mcp():
+            from fastmcp import Client
+
+            async with Client(build_mcp_server()) as client:
+                return await client.call_tool(
+                    "optimize",
+                    {
+                        "statements_file": str(statements),
+                        "baseline": str(baseline),
+                        "default_database": "shop",
+                        "liannu_bin": liannu_bin,
+                    },
+                )
+
+        mcp_result = asyncio.run(call_mcp())
+
+        assert cli_result.exit_code == mcp_result.data["exit_code"] == 2
+        assert json.loads(report_path.read_text(encoding="utf-8")) == mcp_result.data["report"]
+        assert calls == [
+            (["SELECT * FROM orders WHERE user_id = 1"], liannu_bin),
+            (["SELECT * FROM orders WHERE user_id = 1"], liannu_bin),
+        ]
 
 
 class TestDescriptionGuard:

@@ -54,6 +54,16 @@ modou snapshot capture --dsn mysql://user:pass@host:3306 -d 库名 \
 modou optimize slow-sql.sql --baseline baseline.json --default-database 库名
 ```
 
+可选地，在启动影子库前用本机 Liannu 2.0 CLI 安全预检 SELECT：
+
+```bash
+modou optimize slow-sql.sql --baseline baseline.json --default-database 库名 \
+    --liannu-bin /path/to/liannu
+```
+
+该选项只检查 SELECT；被拦截、检查报错或程序不可用都会以退出码 2 结束。未提供时
+保持现有流程；UPDATE/DELETE 不经过此只读检查，`lint` 也不调用 Liannu。
+
 每条候选带两级状态:**实测提升 X%**(影子库建索引前后 EXPLAIN 代价对比,统计
 显式拉平)或 **未验证**(实证关未过,如代价未降低/冗余索引/影子阶段失败)。
 配置 BYOK 三元组后另有 AI 诊断(可选,观点不影响结论分级)。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from modou.optimize import pipeline
 from modou.optimize.candidates import IndexCandidate
 from modou.optimize.pipeline import (
     OptimizeInputError,
@@ -42,6 +43,76 @@ class TestValidateInputs:
     def test_unqualified_statement_requires_default_database(self) -> None:
         with pytest.raises(OptimizeInputError, match="--default-database"):
             validate_inputs(["SELECT * FROM orders WHERE user_id = 1"], make_snapshot(with_sample=True))
+
+
+def test_blocked_select_preflight_stops_before_shadow_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    from modou.optimize import preflight
+
+    def blocked(sql: str, executable: str) -> None:
+        raise preflight.LiannuPreflightBlockedError("FORBIDDEN_FUNC: load_file")
+
+    def unexpected_start(*args: object, **kwargs: object) -> object:
+        pytest.fail("blocked SQL must be rejected before starting the shadow database")
+
+    monkeypatch.setattr(pipeline, "preflight_sql", blocked)
+    monkeypatch.setattr(pipeline.ShadowMySQL, "start", unexpected_start)
+    outcome = pipeline.run_optimize(
+        ["SELECT LOAD_FILE('/etc/passwd') FROM orders"],
+        make_snapshot(with_sample=True),
+        default_database="shop",
+        liannu_bin="liannu",
+    )
+
+    assert outcome.exit_code == 2
+    assert "FORBIDDEN_FUNC" in outcome.report["input_errors"][0]
+
+
+def test_preflight_is_not_called_without_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unexpected_preflight(sql: str, executable: str) -> None:
+        pytest.fail("preflight must remain opt-in")
+
+    def stop_shadow(*args: object, **kwargs: object) -> object:
+        raise pipeline.ContainerRuntimeError("shadow unavailable")
+
+    monkeypatch.setattr(pipeline, "preflight_sql", unexpected_preflight)
+    monkeypatch.setattr(pipeline.ShadowMySQL, "start", stop_shadow)
+    outcome = pipeline.run_optimize(
+        ["SELECT * FROM orders WHERE user_id = 1"],
+        make_snapshot(with_sample=True),
+        default_database="shop",
+    )
+
+    assert outcome.exit_code == 2
+    assert "shadow unavailable" in outcome.report["env_errors"][0]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE orders SET amount = 1 WHERE user_id = 1",
+        "DELETE FROM orders WHERE user_id = 1",
+    ],
+)
+def test_dml_is_not_sent_to_readonly_preflight(monkeypatch: pytest.MonkeyPatch, sql: str) -> None:
+    calls: list[str] = []
+
+    def record(sql: str, executable: str) -> None:
+        calls.append(sql)
+
+    def stop_shadow(*args: object, **kwargs: object) -> object:
+        raise pipeline.ContainerRuntimeError("stop after input validation")
+
+    monkeypatch.setattr(pipeline, "preflight_sql", record)
+    monkeypatch.setattr(pipeline.ShadowMySQL, "start", stop_shadow)
+    outcome = pipeline.run_optimize(
+        [sql],
+        make_snapshot(with_sample=True),
+        default_database="shop",
+        liannu_bin="liannu",
+    )
+
+    assert outcome.exit_code == 2
+    assert calls == []
 
 
 class TestJudgeImprovement:
