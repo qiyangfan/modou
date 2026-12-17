@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from modou.optimize.sideeffects import (
-    IndexView,
-    check_candidate_side_effects,
-    find_redundant_pairs,
-    fk_required_index_names,
-    index_views_from_table,
-)
+from modou.index_analysis import IndexView, find_redundant_pairs, fk_required_index_names, index_views_from_table
+from modou.optimize.sideeffects import check_candidate_side_effects
 from modou.snapshot.model import (
     ColumnDef,
     ForeignKeyDef,
@@ -64,6 +59,20 @@ class TestRedundantPairs:
 
     def test_no_false_positive_on_sibling_columns(self) -> None:
         pool = [IndexView("idx_b", ["b"], False, False), IndexView("idx_ab", ["a", "b"], False, False)]
+        assert find_redundant_pairs(pool) == []
+
+    def test_prefix_lengths_must_match_for_redundancy(self) -> None:
+        pool = [
+            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32)]),
+            IndexView("idx_a_64", ["a"], False, False, keys=[("a", 64)]),
+        ]
+        assert find_redundant_pairs(pool) == []
+
+    def test_prefix_length_mismatch_does_not_match_composite_prefix(self) -> None:
+        pool = [
+            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32)]),
+            IndexView("idx_ab", ["a", "b"], False, False, keys=[("a", None), ("b", None)]),
+        ]
         assert find_redundant_pairs(pool) == []
 
 

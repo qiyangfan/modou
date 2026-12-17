@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from modou.optimize.sideeffects import IndexView, find_redundant_pairs
+from modou.index_analysis import IndexView, find_redundant_pairs
 from modou.patrol.unused_indexes import (
     STATUS_CONFIRMED_UNUSED,
     STATUS_EXCLUDED_FK,
@@ -94,6 +94,13 @@ class TestLayeredJudgment:
 
 
 class TestRedundantOffline:
+    def test_duplicate_indexes_preserve_input_order(self) -> None:
+        inv = _inv([_table(indexes=[_idx("idx_a", ["user_id"]), _idx("idx_a_copy", ["user_id"])])])
+        redundancies = find_redundant_from_inventory(inv)
+        assert [(item.redundant_index, item.dominant_index, item.case) for item in redundancies] == [
+            ("idx_a", "idx_a_copy", "duplicate")
+        ]
+
     def test_prefix_case_with_drop_statement(self) -> None:
         inv = _inv([_table(indexes=[_idx("idx_a", ["user_id"]), _idx("idx_ab", ["user_id", "b"])])])
         redundancies = find_redundant_from_inventory(inv)
@@ -121,6 +128,24 @@ class TestRedundantOffline:
         pool = [IndexView("a", ["x"], False, False), IndexView("b", ["x", "y"], False, False)]
         redundant = find_redundant_pairs(pool)
         assert (redundant[0][0].name, redundant[0][2]) == ("a", "prefix_non_unique")
+
+    def test_prefix_length_mismatch_is_not_redundant(self) -> None:
+        table = _table(
+            indexes=[
+                IndexDef("idx_user_32", False, [IndexPart(1, "user_id", 32, "A", None)]),
+                IndexDef("idx_user_64", False, [IndexPart(1, "user_id", 64, "A", None)]),
+            ]
+        )
+        assert find_redundant_from_inventory(_inv([table])) == []
+
+    def test_expression_index_is_skipped(self) -> None:
+        table = _table(
+            indexes=[
+                IndexDef("idx_user", False, [IndexPart(1, "user_id", None, "A", None)]),
+                IndexDef("idx_expr", False, [IndexPart(1, None, None, "", "LOWER(`user_id`)")]),
+            ]
+        )
+        assert find_redundant_from_inventory(_inv([table])) == []
 
 
 class _FakeCursor:

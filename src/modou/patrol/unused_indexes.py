@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import pymysql.connections
 
 from modou.db import quote_ident
-from modou.optimize.sideeffects import (
+from modou.index_analysis import (
     find_redundant_pairs,
     fk_required_index_names,
     index_views_from_table,
