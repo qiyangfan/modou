@@ -13,7 +13,7 @@ src/modou/         内核：changeset/ snapshot/ replay/ diff/ optimize/ lint/ p
 tests/             单测与容器集成测试（影子库 fixture）
 openspec/          spec-driven 工作流：config.yaml 约束 + project.md 宪法 + changes/ 变更提案
 docs/              architecture.md（架构）goals.md（目标）adr/（决策）research-2026-10.md（竞品事实库）
-.github/           CI：Python 内核门禁 + ui 门禁（Node 24，ui/ 落地前自动跳过）
+.github/           CI：Python 内核门禁 + ui 门禁（Node 26，ui/ 落地前自动跳过）
 ```
 
 ## 门禁（单源，CI 同款，全绿才是完成）

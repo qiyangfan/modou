@@ -1,0 +1,5 @@
+schema: spec-driven
+# 纯 CI 运行时版本对齐：运行行为零变化（报告契约/退出码/MCP 表面/CLI 输出不动），
+# 无 spec delta——schema 规则允许 skip_specs
+created: 2026-12-18
+skip_specs: true

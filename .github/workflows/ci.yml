@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # 3.12 是项目支持的最低版本。
@@ -95,7 +95,7 @@ jobs:
       # spec 门禁：变更与规格必须通过严格校验。
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - run: npx --yes @fission-ai/openspec@1 validate --all --strict
 
   # UI 目录不存在时跳过前端门禁。
@@ -127,7 +127,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 24
+          node-version: 26
       - run: npm ci
       - run: npm run typecheck --if-present
       - run: npm run lint --if-present

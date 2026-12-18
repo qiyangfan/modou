@@ -91,7 +91,8 @@ changeset/ 目录（V 命名 + manifest）
 `uv run ruff check .`、`uv run pytest`。CI（`.github/workflows/ci.yml`）两个 job：
 
 - `core`：Python 3.12（地板版本）+ uv 缓存，跑全量门禁；
-- `ui`：**Node 24**（家族 web 门禁标准版本，muniu/kongming 同款），`ui/` 目录落地前
+- `ui`：**Node 26**（LTS，与 ui/@types/node 类型面对齐；家族 web 门禁标准是否跟随由
+  owner 另行决策），`ui/` 目录落地前
   `hashFiles` 条件自动跳过，落地后接管薄报告层的 typecheck/lint/test。
 
 ## 已知风险（原型阶段须最先验证）

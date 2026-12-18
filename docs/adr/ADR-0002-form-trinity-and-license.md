@@ -33,3 +33,10 @@ MIT 亦可但缺专利条款。
 - 所有业务逻辑必须落在内核库（src/modou/），CLI 与 MCP 只做参数解析与展示——
   表面层出现业务逻辑视为架构违规；
 - CI 需为 ui 门禁预留 Node 家族标准版本位（家族 muniu/kongming web 门禁同用 Node 24）。
+
+## 修订记录
+
+- **2026-12-18：Node 版本位事实更新**。本仓 CI 的 Node 运行时为 26 LTS
+  （2026-10-28 进 LTS，与 ui/@types/node 类型面对齐）；「家族标准版本位」不再钉
+  具体版本，muniu/kongming 是否跟随 26 由 owner 另行决策。上节 Node 24 表述为
+  当时事实，非现行口径。
