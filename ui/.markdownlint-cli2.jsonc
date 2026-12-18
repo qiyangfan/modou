@@ -4,6 +4,8 @@
     "../README.en.md",
     "../AGENTS.md",
     "../docs/**/*.md",
+    // HANDOFF 仅本地维护、不入库（.gitignore），不参与文档门禁。
+    "!../docs/HANDOFF.md",
     "../openspec/**/*.md",
   ],
   "config": {
