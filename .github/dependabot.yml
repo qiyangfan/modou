@@ -8,6 +8,12 @@ updates:
     directory: "/ui"
     schedule:
       interval: weekly
+    ignore:
+      # typescript-eslint（8.76.0）peer 上限 <6.1.0，TS 7 大版本必红（PR #22 实证，
+      # npm ci ERESOLVE）；待 typescript-eslint 放开上限后删除本条
+      - dependency-name: typescript
+        update-types:
+          - "version-update:semver-major"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
