@@ -11,6 +11,7 @@
 - [x] 2.1 security.yml 增 osv-scanner
 - [x] 2.2 syft SBOM + grant 许可证检查（`.grant.yaml` / `.syft.yaml`）
 - [ ] 2.3 本机 syft/grant 实跑（工具未安装；CI 首次运行验证）
+      【2026-12-18 注记：本机未装 syft/grant，维持未勾；CI 已实跑 SBOM 与许可检查（2026-12-17 绿）】
 
 ## 3. UI
 

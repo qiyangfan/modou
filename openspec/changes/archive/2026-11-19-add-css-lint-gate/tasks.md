@@ -16,5 +16,6 @@ property-no-unknown`，EXIT=2
 ## 3. 收尾
 
 - [x] 3.1 UI 全量门禁：typecheck / eslint / prettier / stylelint / jscpd / vitest
-- [ ] 3.2 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
-- [ ] 3.3 全绿后归档本 change
+- [x] 3.2 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
+      【2026-12-18 补记：CI 账单锁 2026-12-13 解除后推送首跑全绿、change 已归档；勾选为事后补记】
+- [x] 3.3 全绿后归档本 change

@@ -19,5 +19,6 @@
 
 ## 3. 收尾
 
-- [ ] 3.1 推送后 Actions 首跑核对 `ci / core`、`ci / workflows`
-- [ ] 3.2 全绿后归档本 change
+- [x] 3.1 推送后 Actions 首跑核对 `ci / core`、`ci / workflows`
+      【2026-12-18 补记：CI 账单锁 2026-12-13 解除后推送首跑全绿、change 已归档；勾选为事后补记】
+- [x] 3.2 全绿后归档本 change

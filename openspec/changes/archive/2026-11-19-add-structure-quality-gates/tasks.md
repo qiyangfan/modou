@@ -48,7 +48,8 @@
 
 - [x] 4.1 `ci.yml` core 作业增 pylint 与 lint-imports 步骤
 - [x] 4.2 `ci.yml` ui 作业增 `npm run format:check`
-- [ ] 4.3 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
+- [x] 4.3 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
+      【2026-12-18 补记：CI 账单锁 2026-12-13 解除后推送首跑全绿、change 已归档；勾选为事后补记】
 
 ## 5. 负向验收（植入 → 非 0 → 移除 → 0）
 
@@ -64,4 +65,4 @@
 
 ## 6. 归档
 
-- [ ] 6.1 PR 合并后 `openspec archive 2026-11-19-add-structure-quality-gates`
+- [x] 6.1 PR 合并后 `openspec archive 2026-11-19-add-structure-quality-gates`

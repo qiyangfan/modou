@@ -13,8 +13,9 @@
 
 - [x] 2.1 安全作业独立于 `ci.yml`（无路径过滤、无 `continue-on-error`）；
       `actions/checkout@v7` + `fetch-depth: 0`；gitleaks 固定 8.30.1
-- [ ] 2.2 推送后在 GitHub Actions 首跑核对 `security / secrets`（需 owner
+- [x] 2.2 推送后在 GitHub Actions 首跑核对 `security / secrets`（需 owner
       授权推送；本地无法触发）
+      【2026-12-18 补记：security / secrets 此后每次推送均实跑且通过（最近 2026-12-17 绿），事实闭环，勾选滞后】
 
 ## 3. 负向验收（2026-11-19，本机 gitleaks 8.30.1）
 
@@ -38,7 +39,9 @@
 
 - [ ] 4.1 推送合并后把 `security / secrets` 设为 required check
       （owner 在 GitHub 仓库设置执行；个人账号下无仓外统一执法通道）
+      【2026-12-18 注记：required check 仍未配置（main 无分支保护/规则集），待 owner 决策，维持未勾】
 
 ## 5. 归档
 
 - [ ] 5.1 上述 required 生效后 `openspec archive 2026-11-19-add-secret-scanning`
+      【2026-12-18 注记：依赖 4.1 的 required 生效，维持未勾】

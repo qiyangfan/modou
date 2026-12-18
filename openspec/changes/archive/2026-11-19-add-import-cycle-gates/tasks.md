@@ -33,5 +33,6 @@
 ## 4. CI 与收尾
 
 - [x] 4.1 CI 落点：`ci.yml` 既有 `uv run lint-imports` 覆盖新契约
-- [ ] 4.2 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
-- [ ] 4.3 全绿后 `openspec archive 2026-11-19-add-import-cycle-gates --yes --skip-specs`
+- [x] 4.2 推送后 Actions 首跑核对（账号欠费锁定，待恢复后重跑）
+      【2026-12-18 补记：CI 账单锁 2026-12-13 解除后推送首跑全绿、change 已归档；勾选为事后补记】
+- [x] 4.3 全绿后 `openspec archive 2026-11-19-add-import-cycle-gates --yes --skip-specs`
