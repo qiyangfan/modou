@@ -23,10 +23,11 @@
 
 ## 3. CI 与文档（P2）
 
-- [ ] 3.1 CI 两 job node-version 24→26（.github/workflows/ci.yml；**执行条件：
+- [x] 3.1 CI 两 job node-version 24→26（.github/workflows/ci.yml；**执行条件：
       2026-10-28 Node 26 进入 LTS 之后**；与 ui/@types/node ^26 对齐）
       【2026-10-18 执行轮搁置：日历条件未触发，非技术阻塞；条件满足后单独执行】
-      【2026-12-18 注记：Node 26 已进 LTS（Lithium，2026-12-18 复核 v26.15.1），日历条件已满足；本轮立 change 2026-12-18-align-ci-node-26 执行，完成后回勾】
+      【2026-12-18 完成：随 change 2026-12-18-align-ci-node-26 落地（实际 5 处：
+      ci.yml 3 处 + security.yml 2 处），CI Node 26 首跑全绿（main bd4a45c）】
 - [x] 3.2 ADR-0006 增修订记录：容器编排 testcontainers → 手搓 podman/docker CLI
       的事实修订（理由 + 日期）；UI 工具链基线入档（eslint 10 / vitest 5 /
       TS 6；TS 7 待 7.1 稳定编程 API 后另评）

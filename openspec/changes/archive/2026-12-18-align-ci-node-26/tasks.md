@@ -11,5 +11,7 @@
 
 ## 2. 收尾
 
-- [ ] 2.1 推送后 Actions 首跑核对 ci / security / codeql 三 workflow 全绿
-- [ ] 2.2 全绿后回勾 2026-10-18-upgrade-toolchain 3.1 并归档本 change
+- [x] 2.1 推送后 Actions 首跑核对 ci / security / codeql 三 workflow 全绿
+      【2026-12-18 完成：最终 main `bd4a45c`（含同日合并的 6 个依赖升级）三 workflow
+      全绿，ci run 50240465911；`ci / ui` job 实跑 Node 26】
+- [x] 2.2 全绿后回勾 2026-10-18-upgrade-toolchain 3.1 并归档本 change
