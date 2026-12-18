@@ -32,7 +32,7 @@
     "dependency-cruiser": "^18.9.1",
     "eslint": "^10.13.0",
     "jscpd": "^5.4.3",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.3.0",
     "knip": "^6.46.1",
     "markdownlint-cli2": "^0.24.1",
     "prettier": "^3.10.1",
