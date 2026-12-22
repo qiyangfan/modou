@@ -14,6 +14,7 @@ import sqlglot
 import sqlglot.errors
 import sqlglot.expressions as exp
 
+from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
 from modou.replay.splitter import split_statements, unwrap_version_conditional
 
 LEVEL_ERROR = "error"
@@ -23,6 +24,13 @@ LEVEL_INFO = "info"
 # 工具命中：语句无法解析。它不是规则，但走同一命中与跳过机制，让覆盖缺口可见。
 PARSE_RULE_ID = "PARSE.001"
 PARSE_SUGGESTION = "人工复核该语句的影响；确认无需机器审核后可用 --skip-rule PARSE.001 关闭此类提示。"
+
+# 外部审核级别三档 → 内置级别三档的映射
+_EXTERNAL_LEVEL_MAP = {"error": LEVEL_ERROR, "warning": LEVEL_WARNING, "hint": LEVEL_INFO}
+
+
+class LiannuLintError(Exception):
+    """外部审核无法完成（程序缺失/超时/输出不可解析），映射退出码 2。"""
 
 
 @dataclass(frozen=True)
@@ -70,6 +78,11 @@ class LintResult:
     files: list[str] = field(default_factory=list)
     statements: int = 0
     residuals: list[ResidualStatement] = field(default_factory=list)
+    # 外部审核源披露（opt-in：配置检查程序时才有值）
+    engine_version: str | None = None
+    external_skipped_rules: list[str] = field(default_factory=list)
+    # 自动修正统计（--fix/--fix-dry-run 时才有值）
+    fix: dict[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -82,8 +95,14 @@ def lint_paths(
     *,
     thresholds: Thresholds | None = None,
     disabled: set[str] | None = None,
+    liannu_bin: str | None = None,
+    catalog: dict[str, Any] | None = None,
 ) -> LintResult:
-    """审核文件或目录（路径去重），单趟产出命中与残留语句。"""
+    """审核文件或目录（路径去重），单趟产出命中与残留语句。
+
+    liannu_bin 配置时逐文件追加外部规范审核（opt-in）：命中并入报告、级别三档映射、
+    依赖缺位的规则显式披露；外部审核不可用抛 LiannuLintError（退出码 2）。
+    """
     resolved = thresholds or Thresholds()
     disabled_rules = disabled or set()
     result = LintResult()
@@ -96,7 +115,56 @@ def lint_paths(
             ResidualStatement(file=str(path), line=line, sql=statement) for line, statement in residuals
         )
         result.statements += len(split_statements(text))
+        if liannu_bin is not None:
+            _external_advisory(text, str(path), result, liannu_bin, catalog, disabled_rules)
     return result
+
+
+def _external_advisory(
+    text: str,
+    filename: str,
+    result: LintResult,
+    liannu_bin: str,
+    catalog: dict[str, Any] | None,
+    disabled_rules: set[str],
+) -> None:
+    """对单个文件运行外部规范审核并并入命中；依赖缺位的规则按跳过披露。"""
+    try:
+        envelope = run_analysis(liannu_bin, text, catalog=catalog)
+    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+        raise LiannuLintError(f"external advisory failed: {exc}") from exc
+    result.engine_version = envelope["report"].get("engine_version")
+    statements = split_statements(text)
+    start_lines = _statement_start_lines(text, statements)
+    for item in envelope["advisory"].get("advisories", []):
+        rule_id = str(item.get("rule", "UNKNOWN"))
+        if rule_id in disabled_rules:
+            continue
+        statement_index = item.get("statement")
+        line = (
+            start_lines[statement_index]
+            if isinstance(statement_index, int) and 0 <= statement_index < len(start_lines)
+            else 1
+        )
+        location = item.get("location")
+        if isinstance(location, dict) and isinstance(location.get("start"), dict):
+            located = location["start"].get("line")
+            if isinstance(located, int) and located > 0:
+                line = located
+        result.hits.append(
+            Hit(
+                rule_id=rule_id,
+                level=_EXTERNAL_LEVEL_MAP.get(str(item.get("level", "hint")), LEVEL_INFO),
+                file=filename,
+                line=line,
+                message=str(item.get("message", "")),
+                suggestion=str(item.get("suggestion") or f"参见外部规则 {rule_id} 的规范说明。"),
+            )
+        )
+    for skipped in envelope["advisory"].get("skipped_rules", []):
+        label = f"{skipped.get('rule')}（缺 {skipped.get('missing')}）"
+        if label not in result.external_skipped_rules:
+            result.external_skipped_rules.append(label)
 
 
 def lint_sql_text(
@@ -253,6 +321,10 @@ def _statement_start_lines(text: str, statements: list[str]) -> list[int]:
 def render_text(result: LintResult) -> str:
     """生成中文人读报告，逐条列出命中与建议。"""
     lines: list[str] = ["墨斗审核报告", "＝" * 40]
+    if result.engine_version:
+        lines.append(f"外部审核源：engine {result.engine_version}")
+        if result.external_skipped_rules:
+            lines.append(f"  规则跳过（依赖缺位）：{'、'.join(result.external_skipped_rules)}")
     if not result.hits:
         lines.append("无命中：输入未触发任何已启用规则。")
     level_labels = {LEVEL_ERROR: "错误", LEVEL_WARNING: "警告", LEVEL_INFO: "提示"}
@@ -273,7 +345,7 @@ def render_text(result: LintResult) -> str:
 
 
 def result_to_json(result: LintResult) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "report_kind": "lint",
         "report_version": 1,
         "exit_code": result.exit_code,
@@ -296,3 +368,11 @@ def result_to_json(result: LintResult) -> dict[str, Any]:
             for h in result.hits
         ],
     }
+    if result.engine_version is not None:
+        payload["external"] = {
+            "engine_version": result.engine_version,
+            "skipped_rules": list(result.external_skipped_rules),
+        }
+    if result.fix is not None:
+        payload["fix"] = result.fix
+    return payload

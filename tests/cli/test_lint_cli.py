@@ -129,3 +129,81 @@ class TestLintAiReview:
         assert report["ai_opinions"][0]["source"] == "ai"
         assert report["exit_code"] == 1
         assert "AI 观点" in result.output and "未实证" in result.output
+
+
+class TestLintExternalSourceCli:
+    """外部规则源与自动修正的 CLI 契约：opt-in、fail-closed、未配置拒绝 fix。"""
+
+    def test_fix_requires_liannu_bin(self, tmp_path) -> None:
+        f = _write(tmp_path, "x.sql", "SELECT * FROM t WHERE a = 1\n")
+        result = runner.invoke(app, ["lint", str(f), "--fix-dry-run"])
+        assert result.exit_code == 2
+        assert "requires --liannu-bin" in result.output
+        assert f.read_text(encoding="utf-8") == "SELECT * FROM t WHERE a = 1\n"
+
+    def test_external_unavailable_exit_2(self, tmp_path, monkeypatch) -> None:
+        from modou.lint.engine import LiannuLintError
+
+        def fail(*args, **kwargs):
+            raise LiannuLintError("external advisory failed: cannot run Liannu executable 'missing'")
+
+        monkeypatch.setattr("modou.cli.lint_paths", fail)
+        f = _write(tmp_path, "x.sql", "SELECT * FROM t WHERE a = 1\n")
+        result = runner.invoke(app, ["lint", str(f), "--liannu-bin", "missing"])
+        assert result.exit_code == 2
+        assert "cannot run" in result.output
+
+    def test_external_hits_in_report_json(self, tmp_path, monkeypatch) -> None:
+        from modou.lint.engine import Hit, LintResult
+
+        def fake_lint_paths(_path_args, rules, **kwargs):
+            assert kwargs.get("liannu_bin") == "liannu"
+            return LintResult(
+                hits=[Hit("PERF.002", "warning", "x.sql", 1, "no row limit", "参见外部规则 PERF.002 的规范说明。")],
+                files=["x.sql"],
+                statements=1,
+                engine_version="3.0.0",
+                external_skipped_rules=["SEM.001（缺 catalog）"],
+            )
+
+        monkeypatch.setattr("modou.cli.lint_paths", fake_lint_paths)
+        f = _write(tmp_path, "x.sql", "SELECT * FROM t WHERE a = 1\n")
+        out = tmp_path / "lint.json"
+        result = runner.invoke(app, ["lint", str(f), "--liannu-bin", "liannu", "--report-json", str(out)])
+        assert result.exit_code == 1
+        assert "外部审核源：engine 3.0.0" in result.output
+        report = json.loads(out.read_text(encoding="utf-8"))
+        assert report["external"]["engine_version"] == "3.0.0"
+        assert report["external"]["skipped_rules"] == ["SEM.001（缺 catalog）"]
+        assert report["hits"][0]["rule_id"] == "PERF.002"
+
+    def test_unconfigured_report_has_no_external_section(self, tmp_path) -> None:
+        f = _write(tmp_path, "x.sql", "SELECT * FROM t WHERE a = 1\n")
+        out = tmp_path / "lint.json"
+        result = runner.invoke(app, ["lint", str(f), "--report-json", str(out)])
+        assert result.exit_code == 1
+        report = json.loads(out.read_text(encoding="utf-8"))
+        assert "external" not in report
+        assert "fix" not in report
+
+
+class TestLintFixOrdering:
+    """修复闭环回归：校验必须先于写回副作用（否则非法参数组合留下已改文件）。"""
+
+    def test_invalid_skip_rule_with_fix_does_not_touch_files(self, tmp_path, monkeypatch) -> None:
+        f = _write(tmp_path, "x.sql", "SELECT COUNT(1) FROM t;\n")
+        fix_calls: list[bool] = []
+
+        from modou.lint import external as lint_external
+
+        def fail_fix(*args, **kwargs):
+            fix_calls.append(True)
+            raise AssertionError("run_fix must not run before rule-id validation")
+
+        monkeypatch.setattr(lint_external.liannu, "run_fix", fail_fix)
+        result = runner.invoke(app, ["lint", str(f), "--liannu-bin", "liannu", "--skip-rule", "NOT_A_RULE", "--fix"])
+        assert result.exit_code == 2
+        assert "unknown rule id" in result.output
+        assert fix_calls == []
+        # 文件未被写回（写回会 COUNT(1)→COUNT(*)）
+        assert f.read_text(encoding="utf-8") == "SELECT COUNT(1) FROM t;\n"

@@ -13,9 +13,11 @@ import typer
 
 from modou import __version__
 from modou.ai.client import config_from_env as ai_config_from_env
-from modou.changeset.pack import ChangesetValidationError, pack_changeset
+from modou.changeset.pack import ChangesetValidationError, LiannuPackError, pack_changeset
 from modou.db import MysqlParams
 from modou.lint import PARSE_RULE_ID, RULES, lint_paths
+from modou.lint import engine as lint_engine
+from modou.lint import external as lint_external
 from modou.lint import render_text as render_lint_text
 from modou.lint.config import LintConfigError, load_lint_config
 from modou.optimize.pipeline import run_optimize
@@ -24,6 +26,7 @@ from modou.patrol.unused_indexes import DEFAULT_OBSERVE_DAYS
 from modou.replay.splitter import split_statements
 from modou.report.opinions import AiOpinion, attach_ai_opinions, render_opinions_section
 from modou.snapshot.capture import capture_to_file
+from modou.snapshot.export import build_catalog_from_file
 from modou.snapshot.model import Snapshot, snapshot_from_json
 from modou.verify import VerifyInputError, run_verify
 
@@ -118,6 +121,14 @@ def pack(
     target_major: str = typer.Option(
         "8.0", "--target-major", help="Target MySQL major for lock-risk notes (5.7 or 8.0)."
     ),
+    liannu_bin: str | None = typer.Option(
+        None,
+        "--liannu-bin",
+        help=(
+            "Optional Liannu executable (contract 2.x): adds advisory findings as warnings "
+            "(local process; no DB, no network; does not change pack success or exit code)."
+        ),
+    ),
 ) -> None:
     """Merge the changeset in sequence and attach destructive/lock-risk warnings."""
     try:
@@ -125,28 +136,22 @@ def pack(
             changeset_dir,
             allow_legacy_names=allow_legacy_names,
             target_major=target_major,
+            liannu_bin=liannu_bin,
         )
     except ChangesetValidationError as exc:
         typer.secho("changeset validation failed, packing rejected:", fg=typer.colors.RED, err=True)
         for error in exc.errors:
             typer.secho(f"  - {error}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
+    except LiannuPackError as exc:
+        typer.secho(f"pack failed: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
     except ValueError as exc:
         # 参数取值错误收敛为退出码 2，不抛出 traceback
         typer.secho(f"pack failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
 
-    if output is None:
-        typer.echo(result.packed_sql, nl=False)
-    else:
-        try:
-            output.write_text(result.packed_sql, encoding="utf-8")
-        except OSError as exc:
-            typer.secho(f"cannot write packed file: {exc}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
-        discovery = result.discovery
-        if discovery is not None:  # 不用 assert：python -O 会剥离断言
-            typer.echo(f"packed {len(discovery.items)} file(s) -> {output}", err=True)
+    _write_pack_output(result, output)
 
     # 预警走 stderr，避免缺省输出到 stdout 的合并 SQL 混入非 SQL 文本
     for warning in result.warnings:
@@ -179,6 +184,21 @@ def pack(
             typer.secho(f"cannot write warnings report: {exc}", fg=typer.colors.RED, err=True)
             raise typer.Exit(code=2) from exc
         typer.echo(f"warnings report -> {report_json}", err=True)
+
+
+def _write_pack_output(result: Any, output: Path | None) -> None:
+    """合并 SQL 走 stdout 或文件；打包摘要走 stderr。"""
+    if output is None:
+        typer.echo(result.packed_sql, nl=False)
+        return
+    try:
+        output.write_text(result.packed_sql, encoding="utf-8")
+    except OSError as exc:
+        typer.secho(f"cannot write packed file: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    discovery = result.discovery
+    if discovery is not None:  # 不用 assert：python -O 会剥离断言
+        typer.echo(f"packed {len(discovery.items)} file(s) -> {output}", err=True)
 
 
 # ── 变更：verify ─────────────────────────────────────────────────────────
@@ -390,7 +410,12 @@ def optimize(
         10, "--index-count-limit", min=1, help="Secondary-index-per-table limit for side-effect warnings."
     ),
     liannu_bin: str | None = typer.Option(
-        None, "--liannu-bin", help="Optional Liannu 2.0 executable for SELECT security preflight."
+        None,
+        "--liannu-bin",
+        help=(
+            "Optional Liannu executable (contract 2.x): SELECT readonly gate, write-structure "
+            "gate, advisory findings and shadow EXPLAIN plan analysis."
+        ),
     ),
     keep_container: bool = typer.Option(
         False, "--keep-container", help="Keep the shadow container for troubleshooting."
@@ -436,9 +461,27 @@ def lint(
     report_json: Path | None = typer.Option(None, "--report-json", help="Write machine-readable hits to file."),
     skip_rule: list[str] = typer.Option([], "--skip-rule", help="Skip a rule id (repeatable; overrides config file)."),
     config: Path | None = typer.Option(None, "--config", help="Config file (default: modou.toml in cwd)."),
+    liannu_bin: str | None = typer.Option(
+        None,
+        "--liannu-bin",
+        help=(
+            "Optional Liannu executable (contract 2.x): adds its advisory rules as an external "
+            "rule source (local process; no DB, no network)."
+        ),
+    ),
+    catalog_snapshot: Path | None = typer.Option(
+        None,
+        "--catalog-snapshot",
+        help="Baseline snapshot JSON to build the engine catalog from (unlocks schema-aware rules).",
+    ),
+    fix_dry_run: bool = typer.Option(
+        False, "--fix-dry-run", help="Show unified diff of safe autofixes without modifying files."
+    ),
+    fix: bool = typer.Option(False, "--fix", help="Apply safe autofixes to files, then re-lint."),
 ) -> None:
     """Run static SQL rule checks (no database). Exit 0/1/2.
 
+    Optional external rule source via --liannu-bin (local process, opt-in).
     Optional AI residual review via MOUDO_AI_* env (BYOK); without it no network call is made
     and the report carries no AI section.
     """
@@ -448,36 +491,50 @@ def lint(
         typer.secho(f"lint config error: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
 
-    disabled = set(lint_config.disabled) | set(skip_rule)
-    # PARSE.001 是引擎产出的工具命中，不在规则清单中，但同样可跳过
-    known_rule_ids = {rule.rule_id for rule in RULES} | {PARSE_RULE_ID}
-    missing_rules = sorted(disabled - known_rule_ids)
-    if missing_rules:
+    fix_requested = fix_dry_run or fix
+    if fix_requested and liannu_bin is None:
         typer.secho(
-            f"unknown rule id(s) in skip/disable: {', '.join(missing_rules)}",
+            "automatic fix requires --liannu-bin (external engine provides the safe fixes)",
             fg=typer.colors.RED,
             err=True,
         )
         raise typer.Exit(code=2)
+
+    disabled = set(lint_config.disabled) | set(skip_rule)
     for path in paths:
         if not path.exists():
             typer.secho(f"path not found: {path}", fg=typer.colors.RED, err=True)
             raise typer.Exit(code=2)
+    # PARSE.001 是引擎产出的工具命中，不在规则清单中，但同样可跳过
+    builtin_known_ids = {rule.rule_id for rule in RULES} | {PARSE_RULE_ID}
+    fix_outcome = None
+    catalog: dict[str, Any] | None = None
     try:
-        result = lint_paths(list(paths), RULES, thresholds=lint_config.thresholds, disabled=disabled)
-    except (OSError, UnicodeDecodeError) as exc:
+        if catalog_snapshot is not None and liannu_bin is not None:
+            catalog = build_catalog_from_file(catalog_snapshot, liannu_bin=liannu_bin)
+        result, fix_outcome = lint_external.run_lint_pipeline(
+            list(paths),
+            RULES,
+            thresholds=lint_config.thresholds,
+            disabled=disabled,
+            builtin_known_ids=builtin_known_ids,
+            liannu_bin=liannu_bin,
+            catalog=catalog,
+            fix_requested=fix_requested,
+            write_back=fix,
+            run_lint=lint_paths,
+        )
+        if fix_outcome is not None and fix_dry_run and fix_outcome.diff_text:
+            typer.echo(fix_outcome.diff_text)
+    except (OSError, UnicodeDecodeError, ValueError, lint_engine.LiannuLintError) as exc:
         typer.secho(f"lint failed: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
 
-    # AI 残留评审可选：未配置时不联网，观点只写入报告且不影响退出码
-    ai_config = ai_config_from_env(dict(os.environ))
-    opinions: list[AiOpinion] = []
-    if ai_config is not None:
-        from modou.ai.bundler import StatementUnit
-        from modou.ai.lane_lint import review_residual
+    if fix_outcome is not None:
+        typer.echo(lint_external.attach_fix(result, fix_outcome, write_back=fix))
 
-        units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
-        opinions = review_residual(units, result.hits, ai_config)
+    # AI 残留评审可选：未配置时不联网，观点只写入报告且不影响退出码
+    opinions = _lint_ai_opinions(result, ai_config_from_env(dict(os.environ)))
 
     if report_json is not None:
         from modou.lint import result_to_json
@@ -485,6 +542,17 @@ def lint(
         _write_json_report(report_json, attach_ai_opinions(result_to_json(result), opinions))
     typer.echo(render_lint_text(result) + render_opinions_section(opinions))
     raise typer.Exit(code=result.exit_code)
+
+
+def _lint_ai_opinions(result: Any, ai_config: Any) -> list[AiOpinion]:
+    """AI 残留评审可选：未配置零网络，观点不影响退出码。"""
+    if ai_config is None:
+        return []
+    from modou.ai.bundler import StatementUnit
+    from modou.ai.lane_lint import review_residual
+
+    units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
+    return review_residual(units, result.hits, ai_config)
 
 
 # ── 洞察：patrol ─────────────────────────────────────────────────────────
@@ -708,16 +776,30 @@ def patrol_slowlog(
     slowlog_file: Path = typer.Argument(..., help="Slow query log file (local, parsed offline)."),
     top: int = typer.Option(20, "--top", min=1, help="Top N fingerprints by total query time."),
     report_json: Path | None = typer.Option(None, "--report-json"),
+    liannu_bin: str | None = typer.Option(
+        None,
+        "--liannu-bin",
+        help=(
+            "Optional Liannu executable (contract 2.x): deterministic workload analysis on the "
+            "aggregated fingerprints (local process; no DB, no network)."
+        ),
+    ),
 ) -> None:
     """Aggregate a MySQL slow query log by query fingerprint (pt-query-digest semantics)."""
     from modou.patrol.report import slowlog_render, slowlog_to_json
-    from modou.patrol.slowlog import analyze_slowlog
+    from modou.patrol.slowlog import LiannuWorkloadError, analyze_slowlog, analyze_workload
 
     try:
         report = analyze_slowlog(slowlog_file.read_text(encoding="utf-8", errors="replace"), str(slowlog_file), top=top)
     except OSError as exc:
         typer.secho(f"cannot read slowlog: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2) from exc
+    if liannu_bin is not None:
+        try:
+            report.workload = analyze_workload(report, liannu_bin=liannu_bin)
+        except LiannuWorkloadError as exc:
+            typer.secho(f"slowlog workload analysis failed: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=2) from exc
     if report_json is not None:
         _write_json_report(report_json, slowlog_to_json(report))
     typer.echo(slowlog_render(report))

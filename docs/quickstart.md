@@ -30,6 +30,10 @@ modou verify my-changeset/ --baseline before.json --after after.json \
 退出码契约(可作 CI 卡点):**0** = 全部一致;**1** = 存在差异结论(报告指认对象与
 维度);**2** = 环境或输入错误。多库聚合取最严重档。
 
+可选外部规范审核(opt-in,本地进程,零网络):打包时加 `--liannu-bin` 可对每条语句
+追加外部规范审核预警(新 `advisory` 类别,级别三档映射,不改变打包成败与退出码;
+存储过程块不送审)。程序不可用时以退出码 2 结束,未配置时行为不变。
+
 数据面证据的成立条件:验收默认只覆盖**结构面**。变更集含 UPDATE/INSERT/DELETE
 而快照未采样行时,verify 会明确提示「数据面未被验收」(不阻塞,退出码不变);
 需要对数据语句做机器验收,请在采集执行前后快照时带上 `--sample-rows`(见第 2 节)。
@@ -54,15 +58,25 @@ modou snapshot capture --dsn mysql://user:pass@host:3306 -d 库名 \
 modou optimize slow-sql.sql --baseline baseline.json --default-database 库名
 ```
 
-可选地，在启动影子库前用本机 Liannu 2.0 CLI 安全预检 SELECT：
+可选地，在启动影子库前用本机 Liannu CLI（contract 2.x）做安全预检与证据增强：
 
 ```bash
 modou optimize slow-sql.sql --baseline baseline.json --default-database 库名 \
     --liannu-bin /path/to/liannu
 ```
 
-该选项只检查 SELECT；被拦截、检查报错或程序不可用都会以退出码 2 结束。未提供时
-保持现有流程；UPDATE/DELETE 不经过此只读检查，`lint` 也不调用 Liannu。
+该选项全部 opt-in，未提供时保持既有流程。配置后的行为：
+
+- SELECT 先过只读判定闸，再取规范审核证据；被拦截、检查报错或程序不可用都以
+  退出码 2 结束；
+- UPDATE/DELETE 走结构闸（单条语句且写目标可识别），不经过只读判定；
+- AI 改写候选同样过只读预检，被拦截的候选丢弃并在报告披露；
+- 逐语句并入规范审核发现与影子 EXPLAIN 的计划结构发现（证据级，不改变两级状态
+  与退出码；依赖缺位被跳过的审核规则在报告中披露）。
+
+获取渠道：`cargo install liannu-cli`、GitHub Release tarball，或
+`uv pip install liannu`（PyPI wheel 同样提供 `liannu` 命令入口）。`lint` 车道的
+外部规则源与自动修正见第 3 节及 [rules.md](rules.md) 外部规则源一节。
 
 每条候选带两级状态:**实测提升 X%**(影子库建索引前后 EXPLAIN 代价对比,统计
 显式拉平)或 **未验证**(实证关未过,如代价未降低/冗余索引/影子阶段失败)。
@@ -79,6 +93,12 @@ modou lint my.sql --report-json lint-report.json
 26 条 SOAR 子集规则,清单与阈值见 [rules.md](rules.md);`modou.toml` 可禁用规则
 或调阈值,`--skip-rule` 单次跳过。任意已启用规则命中 → 退出码 1。
 
+可选外部规则源(opt-in,本地进程,零网络):`--liannu-bin` 追加 217 条规范审核规则
+(级别三档映射,外部规则 ID 走同一跳过体系);`--catalog-snapshot baseline.json` 由
+快照构建 schema 目录解锁 23 条 schema-aware 规则;`--fix-dry-run` / `--fix` 仅应用
+安全级自动修正。详见 [rules.md](rules.md) 外部规则源一节;程序不可用时以退出码 2
+结束,未配置时行为不变。
+
 ## 4. 漂移洞察(patrol)
 
 ```bash
@@ -91,6 +111,10 @@ modou patrol unused-indexes --dsn mysql://user:pass@host:3306 -d 库名 \
 
 # 慢日志指纹聚合(pt-query-digest 口径)
 modou patrol slowlog mysql-slow.log --report-json slowlog.json
+
+# 可选:聚合结果交外部引擎做确定性负载分析(阈值口径:最大耗时 >1000ms
+# 或扫描 >100000 行;指纹超 1000 条按累计耗时截断并披露)
+modou patrol slowlog mysql-slow.log --liannu-bin /path/to/liannu
 
 # 跨信号综合摘要(可选 AI 叙事,未配置零网络)
 modou patrol summarize --drift drift.json --unused unused.json \

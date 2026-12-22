@@ -8,12 +8,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import sqlglot
 from sqlglot import exp
 
 from modou import __version__
 from modou.changeset.discovery import ChangeFile, DiscoveryResult, discover_changeset
+from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
 from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
 
 SUPPORTED_TARGET_MAJORS = ("5.7", "8.0")
@@ -21,6 +23,15 @@ SUPPORTED_TARGET_MAJORS = ("5.7", "8.0")
 # 产物会话字符集前导（M-005）：保证非 ASCII 注释/字面量不依赖执行端客户端默认字符集；
 # 不计入变更集语句序号（见 split_packed）。
 PREAMBLE_STATEMENT = "SET NAMES utf8mb4"
+
+# 外部规范审核级别三档 → 打包预警三档的映射
+_EXTERNAL_LEVEL_MAP = {"error": "high", "warning": "medium", "hint": "info"}
+# 切分器已消费 DELIMITER 行；过程体语句按头部识别跳过（引擎不审核存储过程块）
+_ROUTINE_STATEMENT_PREFIXES = ("CREATE PROCEDURE", "CREATE TRIGGER", "CREATE FUNCTION", "CREATE EVENT")
+
+
+class LiannuPackError(Exception):
+    """外部规范审核无法完成（程序缺失/超时/输出不可解析），CLI 映射退出码 2。"""
 
 
 class ChangesetValidationError(Exception):
@@ -35,7 +46,7 @@ class ChangesetValidationError(Exception):
 class StatementWarning:
     source_file: str
     statement_index: int  # 打包产物内全局序号（1 起，与回放序号一致）
-    kind: str  # destructive / lock_risk / unparseable（报告契约值，勿改拼写）
+    kind: str  # destructive / lock_risk / unparseable / notice / advisory（报告契约值，勿改拼写）
     level: str  # high / medium / info
     message: str  # 人读文本（中文）
 
@@ -46,6 +57,8 @@ class PackResult:
     warnings: list[StatementWarning] = field(default_factory=list)
     discovery: DiscoveryResult | None = None
     contains_dml: bool = False  # 变更集含数据语句（verify 数据面证据成立的判定输入，M-004）
+    # 外部规范审核披露（opt-in：配置检查程序时才有值）
+    external_check: dict[str, Any] | None = None
 
 
 def pack_changeset(
@@ -53,8 +66,13 @@ def pack_changeset(
     *,
     allow_legacy_names: bool = False,
     target_major: str = "8.0",
+    liannu_bin: str | None = None,
 ) -> PackResult:
-    """发现、校验并按序合并变更集，逐语句产出预警；校验失败抛 ChangesetValidationError。"""
+    """发现、校验并按序合并变更集，逐语句产出预警；校验失败抛 ChangesetValidationError。
+
+    liannu_bin 配置时逐文件追加外部规范审核（opt-in）：审核命中以 advisory 预警并入，
+    不改变打包成败与退出码；检查程序不可用抛 LiannuPackError（CLI 映射退出码 2）。
+    """
     if target_major not in SUPPORTED_TARGET_MAJORS:
         raise ValueError(f"unsupported target major: {target_major} (supported: {SUPPORTED_TARGET_MAJORS})")
     discovery = discover_changeset(directory, allow_legacy_names=allow_legacy_names)
@@ -67,6 +85,7 @@ def pack_changeset(
     merged = ""  # 逐文件累加产物，用于校验合并后语句边界不漂移
     expected_total = 0
     contains_dml = False
+    external_stats = {"engine_version": None, "statements_checked": 0, "advisory_hits": 0, "skipped_statements": 0}
     # 粘连归因到最近一个有语句的文件，空文件不是根因。
     last_nonempty_item: ChangeFile | None = None
     for item in discovery.items:
@@ -79,6 +98,15 @@ def pack_changeset(
         file_warnings, file_dml = _analyze_file(item, content, start_index=global_index + 1, target_major=target_major)
         warnings.extend(file_warnings)
         contains_dml = contains_dml or file_dml
+        if liannu_bin is not None:
+            _external_file_advisory(
+                item,
+                content,
+                start_index=global_index + 1,
+                stats=external_stats,
+                liannu_bin=liannu_bin,
+                warnings=warnings,
+            )
         file_count = len(split_statements(content))
         global_index += file_count
         expected_total += file_count
@@ -107,10 +135,97 @@ def pack_changeset(
 
     # 跳号/legacy 等非阻塞提示并入预警输出
     warnings.extend(_discovery_warnings(discovery))
+    if liannu_bin is not None:
+        # 引擎披露以既有 notice 类别并入（加法可见，报告数组结构不变）
+        warnings.append(
+            StatementWarning(
+                source_file="-",
+                statement_index=0,
+                kind="notice",
+                level="info",
+                message=(
+                    f"外部规范审核：engine {external_stats['engine_version']}，"
+                    f"送审 {external_stats['statements_checked']} 条，"
+                    f"命中 {external_stats['advisory_hits']} 条，"
+                    f"跳过 {external_stats['skipped_statements']} 条（存储过程块/不可解析语句）"
+                ),
+            )
+        )
     packed_sql = (
         _provenance_header(directory, discovery, warnings, global_index) + f"{PREAMBLE_STATEMENT};\n" + "".join(chunks)
     )
-    return PackResult(packed_sql=packed_sql, warnings=warnings, discovery=discovery, contains_dml=contains_dml)
+    external_check = dict(external_stats) if liannu_bin is not None else None
+    return PackResult(
+        packed_sql=packed_sql,
+        warnings=warnings,
+        discovery=discovery,
+        contains_dml=contains_dml,
+        external_check=external_check,
+    )
+
+
+def _external_file_advisory(
+    item: ChangeFile,
+    content: str,
+    *,
+    start_index: int,
+    stats: dict[str, Any],
+    liannu_bin: str,
+    warnings: list[StatementWarning],
+) -> None:
+    """单文件外部规范审核：仅送可解析的普通语句（存储过程块/不可解析语句剥离）。
+
+    命中以 advisory 预警并入；审核不改变打包成败。程序不可用抛 LiannuPackError。
+    """
+    eligible: list[str] = []
+    eligible_offsets: list[int] = []
+    eligible_gates: list[int | None] = []
+    for offset, statement in enumerate(split_statements(content)):
+        upper = statement.strip().upper()
+        if upper.startswith(_ROUTINE_STATEMENT_PREFIXES):
+            stats["skipped_statements"] += 1
+            continue
+        unwrapped, version_gate = unwrap_version_conditional(statement)
+        parse_text = unwrapped if version_gate is not None else statement
+        try:
+            node = sqlglot.parse_one(parse_text, dialect="mysql")
+        except (sqlglot.errors.ParseError, ValueError):
+            stats["skipped_statements"] += 1
+            continue
+        if node is None:
+            continue
+        eligible.append(parse_text.rstrip().rstrip(";"))
+        eligible_offsets.append(offset)
+        eligible_gates.append(version_gate)
+    if not eligible:
+        return
+    try:
+        envelope = run_analysis(liannu_bin, ";\n".join(eligible))
+    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+        raise LiannuPackError(f"external advisory failed: {exc}") from exc
+    stats["engine_version"] = envelope["report"].get("engine_version")
+    stats["statements_checked"] += len(eligible)
+    for advisory in envelope["advisory"].get("advisories", []):
+        statement_index = advisory.get("statement")
+        idx = (
+            statement_index if isinstance(statement_index, int) and 0 <= statement_index < len(eligible_offsets) else 0
+        )
+        offset = eligible_offsets[idx]
+        stats["advisory_hits"] += 1
+        version_note = (
+            f"（该语句带版本条件 /*!{gate}，仅 MySQL ≥ {_gate_label(gate)} 执行）"
+            if (gate := eligible_gates[idx]) is not None
+            else ""
+        )
+        warnings.append(
+            StatementWarning(
+                source_file=item.filename,
+                statement_index=start_index + offset,
+                kind="advisory",
+                level=_EXTERNAL_LEVEL_MAP.get(str(advisory.get("level", "hint")), "info"),
+                message=f"外部规范 {advisory.get('rule', 'UNKNOWN')}：{advisory.get('message', '')}{version_note}",
+            )
+        )
 
 
 def _provenance_header(
@@ -123,13 +238,18 @@ def _provenance_header(
     destructive = sum(1 for w in warnings if w.kind == "destructive")
     lock_risk = sum(1 for w in warnings if w.kind == "lock_risk")
     unparseable = sum(1 for w in warnings if w.kind == "unparseable")
+    advisory = sum(1 for w in warnings if w.kind == "advisory")
     generated_at = datetime.now(UTC).isoformat(timespec="seconds")
+    summary = f"破坏性语句 {destructive} 条；锁风险标注 {lock_risk} 条；待人工复核 {unparseable} 条"
+    if advisory:
+        # 外部规范审核为 opt-in：仅配置检查程序且产生命中时追加，未配置产物逐字节不变
+        summary += f"；外部规范命中 {advisory} 条"
     lines = [
         "-- " + "=" * 77,
         "-- 墨斗（modou）合并变更脚本：机械生成，请勿手改；变更集目录是唯一事实源，本文件是派生物。",
         "--",
         f"-- 来源变更集：{directory.name}（{len(discovery.items)} 个文件，{statement_count} 条语句）",
-        f"-- 摘要：破坏性语句 {destructive} 条；锁风险标注 {lock_risk} 条；待人工复核 {unparseable} 条",
+        f"-- 摘要：{summary}",
         f"-- 生成：modou {__version__}，{generated_at}",
         f"-- 前导：{PREAMBLE_STATEMENT}（会话字符集声明，不计入语句序号）。",
         "-- 口径：按序号顺序合并，语句边界已在打包时校验；预警不阻塞执行，明细见打包输出或 --report-json。",

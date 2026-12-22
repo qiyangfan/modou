@@ -93,16 +93,40 @@ def test_preflight_is_not_called_without_executable(monkeypatch: pytest.MonkeyPa
         "DELETE FROM orders WHERE user_id = 1",
     ],
 )
-def test_dml_is_not_sent_to_readonly_preflight(monkeypatch: pytest.MonkeyPatch, sql: str) -> None:
-    calls: list[str] = []
+def test_dml_skips_readonly_gate_but_hits_structural_gate(monkeypatch: pytest.MonkeyPatch, sql: str) -> None:
+    readonly_calls: list[str] = []
+    structural_calls: list[str] = []
 
-    def record(sql: str, executable: str) -> None:
-        calls.append(sql)
+    def record_readonly(sql: str, executable: str) -> None:
+        readonly_calls.append(sql)
+
+    def record_structural(executable: str, sql: str) -> dict[str, object]:
+        structural_calls.append(sql)
+        return {
+            "report": {
+                "contract_version": "2.0.0",
+                "engine_version": "3.0.0",
+                "dialect": "mysql",
+                "dialect_tier": "certified",
+                "dialect_evidence": "A",
+                "statement_count": 1,
+                "statements": [{"index": 0, "kind": "update", "readonly": False}],
+                "tables": [],
+                "verdict": "BLOCKED",
+                "reason": "",
+                "findings": [],
+            },
+            "semantic": [],
+            "advisory": {"advisories": [], "skipped_rules": []},
+            "lineage": {},
+            "profile": {"read_tables": [], "write_tables": ["orders"]},
+        }
 
     def stop_shadow(*args: object, **kwargs: object) -> object:
-        raise pipeline.ContainerRuntimeError("stop after input validation")
+        raise pipeline.ContainerRuntimeError("stop after gates")
 
-    monkeypatch.setattr(pipeline, "preflight_sql", record)
+    monkeypatch.setattr(pipeline, "preflight_sql", record_readonly)
+    monkeypatch.setattr(pipeline, "run_analysis", record_structural)
     monkeypatch.setattr(pipeline.ShadowMySQL, "start", stop_shadow)
     outcome = pipeline.run_optimize(
         [sql],
@@ -112,7 +136,8 @@ def test_dml_is_not_sent_to_readonly_preflight(monkeypatch: pytest.MonkeyPatch, 
     )
 
     assert outcome.exit_code == 2
-    assert calls == []
+    assert readonly_calls == []  # 写语句不进只读判定闸
+    assert structural_calls == [sql]  # 写语句进结构闸，通过后到达影子启动
 
 
 class TestJudgeImprovement:

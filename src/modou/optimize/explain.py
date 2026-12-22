@@ -39,12 +39,18 @@ class ExplainPlan:
 
 def explain_json(conn: pymysql.connections.Connection, sql: str) -> ExplainPlan:
     """执行 EXPLAIN FORMAT=JSON 并解析顶层代价与访问表行数估计。"""
+    return explain_json_with_text(conn, sql)[0]
+
+
+def explain_json_with_text(conn: pymysql.connections.Connection, sql: str) -> tuple[ExplainPlan, str]:
+    """执行 EXPLAIN FORMAT=JSON，返回解析结果与原文（原文供计划结构分析）。"""
     with conn.cursor() as cursor:
         cursor.execute("EXPLAIN FORMAT=JSON " + sql)
         row = cursor.fetchone()
     if row is None or row[0] is None:
         raise ValueError("EXPLAIN FORMAT=JSON returned no output")
-    return parse_explain_json(str(row[0]))
+    text = str(row[0])
+    return parse_explain_json(text), text
 
 
 def explain_analyze_tree(conn: pymysql.connections.Connection, sql: str) -> str:

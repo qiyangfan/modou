@@ -114,6 +114,7 @@ source_modules = [
   "modou.merge",
   "modou.params",
   "modou.db",
+  "modou.liannu",
 ]
 forbidden_modules = ["modou.cli", "modou.server", "modou.ui"]
 
@@ -136,6 +137,9 @@ layers = [
   "modou.changeset",
   "modou.replay",
   "modou.snapshot",
+  # 外部引擎适配层贴底层放置：四车道（lint/optimize/changeset/patrol）与
+  # snapshot 层（目录导出）都可向下消费，自身零内部依赖。
+  "modou.liannu",
   "modou.params",
   "modou.db",
 ]

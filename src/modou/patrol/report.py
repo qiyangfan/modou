@@ -117,7 +117,7 @@ def unused_render(report: UnusedIndexesReport) -> str:
 
 
 def slowlog_to_json(report: SlowlogReport) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "report_kind": "patrol_slowlog",
         "report_version": REPORT_VERSION,
         "exit_code": 0,
@@ -126,6 +126,9 @@ def slowlog_to_json(report: SlowlogReport) -> dict[str, Any]:
         "skipped_lines": report.skipped_lines,
         "top": [asdict(a) for a in report.top],
     }
+    if report.workload is not None:
+        payload["workload_analysis"] = report.workload
+    return payload
 
 
 def slowlog_render(report: SlowlogReport) -> str:
@@ -142,6 +145,31 @@ def slowlog_render(report: SlowlogReport) -> str:
         )
         lines.append(f"   指纹：{one_line(agg.fingerprint, 120)}")
         lines.append(f"   样本：{one_line(agg.sample)}")
+    if report.workload is not None:
+        lines.extend(_workload_section_lines(report.workload))
     lines.append("")
     lines.append("退出码：0（建议性输出不构成验收结论；2=环境或输入错误）")
     return "\n".join(lines)
+
+
+def _workload_section_lines(workload: dict[str, Any]) -> list[str]:
+    """负载分析披露节：阈值口径、截断口径与逐条发现。"""
+    from modou.patrol.slowlog import WORKLOAD_MAX_DURATION_MS, WORKLOAD_MIN_ROWS_READ
+
+    analysis = workload.get("analysis", {})
+    findings = analysis.get("findings", [])
+    lines = ["", "── 负载分析（外部引擎）──"]
+    truncation = f"，截断 {workload.get('truncated', 0)} 条未送分析" if workload.get("truncated") else ""
+    lines.append(
+        f"超阈值发现 {len(findings)} 条，送审 {workload.get('sent_records', 0)} 条{truncation}"
+        f"（口径：最大耗时 >{WORKLOAD_MAX_DURATION_MS}ms 或扫描 >{WORKLOAD_MIN_ROWS_READ} 行）"
+    )
+    for finding in findings:
+        native_id = (finding.get("identity") or {}).get("native_id", "?")
+        observed = (finding.get("observed") or {}).get("coefficient", "?")
+        threshold = (finding.get("threshold_value") or {}).get("coefficient", "?")
+        lines.append(
+            f"  {native_id}: {finding.get('metric_id')} {finding.get('statistic')} "
+            f"{observed}{finding.get('unit', '')} > 阈值 {threshold}"
+        )
+    return lines

@@ -14,6 +14,16 @@ from typing import Any
 import pymysql
 import pymysql.connections
 
+from modou.liannu import (
+    LiannuContractError,
+    LiannuInvocationError,
+    LiannuOutputError,
+    LiannuStructureError,
+    check_write_structure,
+    plan_format_for_series,
+    run_analysis,
+    run_plan_analysis,
+)
 from modou.optimize.advisor import AdvisorConfig, build_schema_summary, fetch_candidates
 from modou.optimize.candidates import (
     MAX_CANDIDATES_PER_STATEMENT,
@@ -27,6 +37,7 @@ from modou.optimize.candidates import (
 from modou.optimize.explain import (
     explain_analyze_tree,
     explain_json,
+    explain_json_with_text,
     parse_explain_tree_actual_ms,
     refresh_statistics,
 )
@@ -197,6 +208,77 @@ def resolve_candidates(
     return suggestions, dropped
 
 
+def _new_external_state(plan_format: str | None) -> dict[str, Any]:
+    """外部引擎证据聚合状态：判定闸/审核/计划分析的一次性产物。"""
+    return {
+        "engine_version": None,
+        "skipped_rules": [],
+        "plan_format": plan_format,
+        "plan_degraded": [],
+        "advisory_by_position": {},
+    }
+
+
+def _advisory_findings(envelope: dict[str, Any]) -> list[dict[str, str]]:
+    """把规范审核条目映射为语句发现（证据级，带来源标注）。"""
+    return [
+        {
+            "code": str(item.get("rule", "UNKNOWN")),
+            "message": str(item.get("message", "")),
+            "source": "advisory",
+            "level": str(item.get("level", "hint")),
+        }
+        for item in envelope["advisory"].get("advisories", [])
+    ]
+
+
+def _merge_skipped_rules(external: dict[str, Any], envelope: dict[str, Any]) -> None:
+    """记录因依赖缺位被跳过的审核规则（显式披露，不静默省略）。"""
+    for skipped in envelope["advisory"].get("skipped_rules", []):
+        label = f"{skipped.get('rule')}（缺 {skipped.get('missing')}）"
+        if label not in external["skipped_rules"]:
+            external["skipped_rules"].append(label)
+
+
+def _external_check_section(external: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "engine_version": external["engine_version"],
+        "skipped_rules": list(external["skipped_rules"]),
+        "plan_analysis": {"format": external["plan_format"], "degraded": list(external["plan_degraded"])},
+    }
+
+
+def _run_external_gates(
+    analyses: list[StatementAnalysis], liannu_bin: str, external: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """逐语句跑外部闸门与证据采集；返回 (输入错误, 环境错误)，任一错误即停。
+
+    SELECT 先过只读判定闸（独立 check 调用，退出码契约经实战验证），再经 analyze
+    信封取规范审核证据；写语句只走 analyze 结构闸（单条语句 + 写目标可识别）。
+    """
+    for position, analysis in enumerate(analyses, start=1):
+        if analysis.is_select:
+            try:
+                preflight_sql(analysis.sql, liannu_bin)
+            except LiannuPreflightBlockedError as exc:
+                return [f"statement #{position}: Liannu preflight blocked: {exc}"], []
+            except LiannuPreflightError as exc:
+                return [], [f"Liannu preflight failed for statement #{position}: {exc}"]
+        try:
+            envelope = run_analysis(liannu_bin, analysis.sql)
+        except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+            return [], [f"Liannu analysis failed for statement #{position}: {exc}"]
+        if not analysis.is_select:
+            try:
+                check_write_structure(envelope)
+            except LiannuStructureError as exc:
+                return [f"statement #{position}: {exc}"], []
+        external["engine_version"] = envelope["report"].get("engine_version")
+        external["advisory_by_position"][position] = _advisory_findings(envelope)
+        _merge_skipped_rules(external, envelope)
+    return [], []
+
+
 def run_optimize(
     statements: list[str],
     baseline: Snapshot,
@@ -216,19 +298,11 @@ def run_optimize(
     except OptimizeInputError as exc:
         return _error_outcome([], input_errors=exc.errors)
 
+    external = _new_external_state(plan_format_for_series(version_series(baseline.meta.server_version)))
     if liannu_bin is not None:
-        for position, analysis in enumerate(analyses, start=1):
-            if not analysis.is_select:
-                continue
-            try:
-                preflight_sql(analysis.sql, liannu_bin)
-            except LiannuPreflightBlockedError as exc:
-                return _error_outcome(
-                    [],
-                    input_errors=[f"statement #{position}: Liannu preflight blocked: {exc}"],
-                )
-            except LiannuPreflightError as exc:
-                return _error_outcome([f"Liannu preflight failed for statement #{position}: {exc}"])
+        gate_input_errors, gate_env_errors = _run_external_gates(analyses, liannu_bin, external)
+        if gate_input_errors or gate_env_errors:
+            return _error_outcome(gate_env_errors, input_errors=gate_input_errors, external=external)
 
     involved_dbs = sorted({analysis.database for analysis in analyses if analysis.database})
     tables_map = {db: baseline.databases[db].tables for db in involved_dbs if db in baseline.databases}
@@ -236,7 +310,15 @@ def run_optimize(
     if shadow is not None:
         return _guard_shadow_call(
             lambda: _optimize_on_shadow(
-                shadow, baseline, analyses, involved_dbs, tables_map, advisor_config, index_count_limit
+                shadow,
+                baseline,
+                analyses,
+                involved_dbs,
+                tables_map,
+                advisor_config,
+                index_count_limit,
+                liannu_bin,
+                external,
             )
         )
 
@@ -244,11 +326,19 @@ def run_optimize(
     try:
         started = ShadowMySQL.start(resolved_image, cli=container_cli)
     except ContainerRuntimeError as exc:
-        return _error_outcome([f"shadow container failed: {exc}"])
+        return _error_outcome([f"shadow container failed: {exc}"], external=external)
     try:
         return _guard_shadow_call(
             lambda: _optimize_on_shadow(
-                started, baseline, analyses, involved_dbs, tables_map, advisor_config, index_count_limit
+                started,
+                baseline,
+                analyses,
+                involved_dbs,
+                tables_map,
+                advisor_config,
+                index_count_limit,
+                liannu_bin,
+                external,
             )
         )
     finally:
@@ -273,6 +363,8 @@ def _optimize_on_shadow(
     tables_map: dict[str, dict[str, TableDef]],
     advisor_config: AdvisorConfig | None,
     index_count_limit: int,
+    liannu_bin: str | None = None,
+    external: dict[str, Any] | None = None,
 ) -> OptimizeOutcome:
     conn = shadow.connect_params().connect()
     try:
@@ -299,6 +391,8 @@ def _optimize_on_shadow(
                 advisor_config,
                 index_count_limit,
                 advisor_dropped,
+                liannu_bin=liannu_bin,
+                external=external,
             )
             databases_report.setdefault(db_name, {"statements": []})["statements"].append(statement_report)
 
@@ -312,6 +406,7 @@ def _optimize_on_shadow(
                 "model": advisor_config.model if advisor_config else None,
                 "dropped": advisor_dropped,
             },
+            "external_check": _external_check_section(external or _new_external_state(None)),
             "evidence_env": {
                 "note": EVIDENCE_NOTE,
                 "tables": _evidence_tables(baseline, involved_dbs),
@@ -332,10 +427,20 @@ def _measure_statement(
     advisor_config: AdvisorConfig | None,
     index_count_limit: int,
     advisor_dropped: list[str],
+    liannu_bin: str | None = None,
+    external: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """测量单条语句：基线计划、规则与 AI 候选、逐候选实证、两级状态。"""
+    """测量单条语句：基线计划、规则与 AI 候选、逐候选实证、两级状态。
+
+    配置外部引擎时额外并入两类证据级发现（规范审核与计划结构分析），并对外部
+    引擎执行改写候选预检；两类证据均不改变建议状态与退出码。
+    """
     sql = analysis.sql
-    baseline_plan = explain_json(conn, sql)
+    plan_text: str | None = None
+    if liannu_bin is not None and external is not None:
+        baseline_plan, plan_text = explain_json_with_text(conn, sql)
+    else:
+        baseline_plan = explain_json(conn, sql)
     actual_before = _reference_actual_ms(conn, analysis)
 
     # AI 候选与规则候选一样，都需通过影子库实证。
@@ -364,20 +469,16 @@ def _measure_statement(
         kept_ai.append(candidate)
     suggestions, dropped = resolve_candidates([*analysis.candidates, *kept_ai], tables_map)
     advisor_dropped.extend(dropped)
+    kept, env_failed = _gate_rewrite_candidates(suggestions, liannu_bin=liannu_bin, advisor_dropped=advisor_dropped)
+    measured = _measure_candidates(
+        conn, analysis, kept, env_failed, tables_map, index_count_limit, actual_before, baseline_plan
+    )
 
-    measured = [
-        _measure_suggestion(
-            conn,
-            analysis,
-            suggestion,
-            tables_map,
-            index_count_limit,
-            actual_before,
-            baseline_plan.query_cost,
-            baseline_plan.table_accesses,
-        )
-        for suggestion in suggestions
-    ]
+    findings = [{"code": f.code, "message": f.message} for f in analysis.findings]
+    if external is not None:
+        findings.extend(external["advisory_by_position"].get(position, []))
+    if liannu_bin is not None and external is not None and plan_text is not None:
+        findings.extend(_merge_plan_findings(liannu_bin, plan_text, position, external))
 
     return {
         "index": position,
@@ -388,23 +489,74 @@ def _measure_statement(
             "tables": baseline_plan.table_accesses,
             "actual_time_ms": actual_before,
         },
-        "findings": [{"code": f.code, "message": f.message} for f in analysis.findings],
+        "findings": findings,
         "suggestions": measured,
     }
 
 
-def _measure_suggestion(
+def _measure_candidates(
     conn: pymysql.connections.Connection,
     analysis: StatementAnalysis,
-    suggestion: dict[str, Any],
+    kept: list[dict[str, Any]],
+    env_failed: dict[str, str],
     tables_map: dict[str, dict[str, TableDef]],
     index_count_limit: int,
     actual_before: float | None,
+    baseline_plan: Any,
+) -> list[dict[str, Any]]:
+    """逐候选测量；预检环境失败的改写候选直接标未验证（不进影子实证）。"""
+    measured: list[dict[str, Any]] = []
+    for suggestion in kept:
+        if suggestion["content"] in env_failed:
+            result = _base_suggestion_result(
+                suggestion, baseline_plan.query_cost, baseline_plan.table_accesses, actual_before
+            )
+            result["status"] = STATUS_UNVERIFIED
+            result["reason"] = f"改写候选安全预检环境失败：{env_failed[suggestion['content']]}"
+            measured.append(result)
+            continue
+        measured.append(
+            _measure_suggestion(
+                conn,
+                analysis,
+                suggestion,
+                tables_map,
+                index_count_limit,
+                actual_before,
+                baseline_plan.query_cost,
+                baseline_plan.table_accesses,
+            )
+        )
+    return measured
+
+
+def _merge_plan_findings(
+    liannu_bin: str, plan_text: str, position: int, external: dict[str, Any]
+) -> list[dict[str, str]]:
+    """影子基线计划的确定性结构分析：成功返回证据级发现；失败降级披露，不影响实测。"""
+    try:
+        plan_report = run_plan_analysis(liannu_bin, plan_text, plan_format=external["plan_format"])
+    except (LiannuContractError, LiannuInvocationError, LiannuOutputError) as exc:
+        external["plan_degraded"].append({"statement": position, "reason": str(exc)})
+        return []
+    return [
+        {
+            "code": str(item.get("rule", "PLAN")),
+            "message": str(item.get("message", "")),
+            "source": "plan",
+        }
+        for item in plan_report.get("findings", [])
+    ]
+
+
+def _base_suggestion_result(
+    suggestion: dict[str, Any],
     baseline_cost: float | None,
     baseline_rows: list[dict[str, Any]],
+    actual_before: float | None,
 ) -> dict[str, Any]:
-    """测量单个候选：副作用检查、实证或跳过、状态判定。"""
-    result: dict[str, Any] = {
+    """建议条目的统一基础结构（两级状态之外的字段）。"""
+    return {
         "source": suggestion["source"],
         "kind": suggestion["kind"],
         "content": suggestion["content"],
@@ -418,6 +570,48 @@ def _measure_suggestion(
         "reason": None,
         "side_effects": [],
     }
+
+
+def _gate_rewrite_candidates(
+    suggestions: list[dict[str, Any]],
+    *,
+    liannu_bin: str | None,
+    advisor_dropped: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """改写候选过只读预检：拦截的丢弃并披露；预检环境失败的保留原因映射。
+
+    返回 (放行候选, {改写 SQL: 环境失败原因})；未配置或非改写候选原样放行。
+    """
+    kept: list[dict[str, Any]] = []
+    env_failed: dict[str, str] = {}
+    for suggestion in suggestions:
+        if suggestion["kind"] != "rewrite" or liannu_bin is None:
+            kept.append(suggestion)
+            continue
+        try:
+            preflight_sql(suggestion["content"], liannu_bin)
+        except LiannuPreflightBlockedError as exc:
+            advisor_dropped.append(f"ai rewrite candidate dropped: security preflight blocked ({exc})")
+        except LiannuPreflightError as exc:
+            env_failed[suggestion["content"]] = str(exc)
+            kept.append(suggestion)
+        else:
+            kept.append(suggestion)
+    return kept, env_failed
+
+
+def _measure_suggestion(
+    conn: pymysql.connections.Connection,
+    analysis: StatementAnalysis,
+    suggestion: dict[str, Any],
+    tables_map: dict[str, dict[str, TableDef]],
+    index_count_limit: int,
+    actual_before: float | None,
+    baseline_cost: float | None,
+    baseline_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """测量单个候选：副作用检查、实证或跳过、状态判定。"""
+    result = _base_suggestion_result(suggestion, baseline_cost, baseline_rows, actual_before)
 
     if suggestion["kind"] == "index":
         table = tables_map.get(suggestion["database"] or "", {}).get(suggestion["table"])
@@ -565,7 +759,12 @@ def _escape(identifier: str) -> str:
     return identifier.replace("`", "``")
 
 
-def _error_outcome(errors: list[str], *, input_errors: list[str] | None = None) -> OptimizeOutcome:
+def _error_outcome(
+    errors: list[str],
+    *,
+    input_errors: list[str] | None = None,
+    external: dict[str, Any] | None = None,
+) -> OptimizeOutcome:
     return OptimizeOutcome(
         report={
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -573,6 +772,7 @@ def _error_outcome(errors: list[str], *, input_errors: list[str] | None = None) 
             "env_errors": errors,
             "input_errors": input_errors or [],
             "advisor": {"configured": False, "model": None, "dropped": []},
+            "external_check": _external_check_section(external or _new_external_state(None)),
             "evidence_env": {"note": "", "tables": []},
             "databases": {},
         }

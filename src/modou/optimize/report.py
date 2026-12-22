@@ -59,6 +59,18 @@ def render_text(report: dict[str, Any]) -> str:
                 f"  {table_info['database']}.{table_info['table']}：{sampled_text}（全表估计 {estimated_text} 行）"
             )
 
+    external = report.get("external_check") or {}
+    if external.get("engine_version"):
+        lines.append("")
+        lines.append(f"── 外部安全引擎（engine {external['engine_version']}）──")
+        if external.get("skipped_rules"):
+            lines.append(f"  审核规则跳过（依赖缺位）：{'、'.join(external['skipped_rules'])}")
+        plan_section = external.get("plan_analysis") or {}
+        lines.extend(
+            f"  计划分析降级（语句 #{degraded['statement']}）：{degraded['reason']}"
+            for degraded in plan_section.get("degraded", [])
+        )
+
     databases = report.get("databases", {})
     for db_name, grouped in databases.items():
         statements = grouped.get("statements", []) if isinstance(grouped, dict) else grouped
@@ -75,6 +87,16 @@ def render_text(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _finding_prefix(finding: dict[str, Any]) -> str:
+    """发现条目的来源前缀：审核/计划证据级条目显式标注来源。"""
+    source = finding.get("source")
+    if source == "advisory":
+        return f"[发现·审核·{finding.get('level', 'hint')}]"
+    if source == "plan":
+        return "[发现·计划]"
+    return "[发现]"
+
+
 def _render_statements(lines: list[str], statements: list[dict[str, Any]]) -> None:
     for statement in statements:
         lines.append("")
@@ -84,7 +106,7 @@ def _render_statements(lines: list[str], statements: list[dict[str, Any]]) -> No
         cost_text = "不可得" if cost is None else f"{cost:.2f}"
         lines.append(f"  SQL：{one_line(statement['sql'])}")
         lines.append(f"  基线代价：{cost_text}")
-        lines.extend(f"  [发现] {finding['message']}" for finding in statement.get("findings", []))
+        lines.extend(f"  {_finding_prefix(finding)}{finding['message']}" for finding in statement.get("findings", []))
         suggestions = statement.get("suggestions", [])
         if not suggestions:
             lines.append("  （无建议）")

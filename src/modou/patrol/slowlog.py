@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
+from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_workload
 from modou.patrol.fingerprint import fingerprint
 
 _HEADER_TIME = re.compile(r"^# Time:\s*(.+)$")
@@ -16,6 +18,15 @@ _METRIC_ROWS_SENT = re.compile(r"Rows_sent:\s*(\d+)")
 _METRIC_ROWS_EXAMINED = re.compile(r"Rows_examined:\s*(\d+)")
 _SET_TIMESTAMP = re.compile(r"^SET\s+timestamp\s*=\s*(\d+)\s*;", re.IGNORECASE)
 _USE_LINE = re.compile(r"^USE\s+", re.IGNORECASE)
+
+# 负载分析口径（文档化默认值；全部 opt-in，未配置不触发）
+WORKLOAD_MAX_RECORDS = 1000  # 引擎单批上限
+WORKLOAD_MAX_DURATION_MS = 1000  # 超阈值口径：最大耗时
+WORKLOAD_MIN_ROWS_READ = 100000  # 超阈值口径：扫描行数
+
+
+class LiannuWorkloadError(Exception):
+    """负载分析无法完成（程序缺失/超时/输出不可解析），映射退出码 2。"""
 
 
 @dataclass
@@ -48,6 +59,8 @@ class SlowlogReport:
     entries_parsed: int = 0
     skipped_lines: int = 0
     top: list[SlowAggregate] = field(default_factory=list)
+    # 外部负载分析披露（opt-in：配置检查程序时才有值）
+    workload: dict[str, Any] | None = None
 
 
 def parse_slowlog(text: str) -> tuple[list[SlowEntry], int]:
@@ -175,3 +188,106 @@ def analyze_slowlog(text: str, source_file: str, *, top: int = 20) -> SlowlogRep
 
 def read_slowlog_file(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def workload_input_from_report(
+    report: SlowlogReport, *, max_records: int = WORKLOAD_MAX_RECORDS
+) -> tuple[dict[str, Any], int]:
+    """聚合结果 → 标准化负载观测：整数化、保序、超上限截断。
+
+    指标映射（引擎登记的公共 metric 族）：执行次数 → executions.count、
+    累计/最大耗时 → duration.execution（sum/max，ms 整数化四舍五入）、
+    扫描行数 → rows.read（引擎把 DELETE 画像为「读出再删」，慢日志扫描行数
+    统一归读面口径）。返回 (payload, 截断条数)。
+    """
+    top = report.top[:max_records]
+    truncated = max(0, len(report.top) - max_records)
+    observations = []
+    for position, agg in enumerate(top):
+        observations.append(
+            {
+                "kind": "aggregate_observation",
+                "identity": {
+                    "namespace": "modou-patrol",
+                    "scope": {"source": report.source_file},
+                    "native_id": f"fp-{position:04d}",
+                },
+                "window": {"start": "0", "end": "1"},
+                "sql": agg.sample,
+                "metrics": [
+                    {
+                        "metric_id": "executions.count",
+                        "value": {"coefficient": agg.count, "scale": 0},
+                        "unit": "count",
+                        "statistic": "sum",
+                        "temporality": "window",
+                        "source_field": "count",
+                    },
+                    {
+                        "metric_id": "duration.execution",
+                        "value": {"coefficient": round(agg.query_time_total * 1000), "scale": 0},
+                        "unit": "ms",
+                        "statistic": "sum",
+                        "temporality": "window",
+                        "source_field": "query_time_total",
+                    },
+                    {
+                        "metric_id": "duration.execution",
+                        "value": {"coefficient": round(agg.query_time_max * 1000), "scale": 0},
+                        "unit": "ms",
+                        "statistic": "max",
+                        "temporality": "window",
+                        "source_field": "query_time_max",
+                    },
+                    {
+                        "metric_id": "rows.read",
+                        "value": {"coefficient": agg.rows_examined_total, "scale": 0},
+                        "unit": "rows",
+                        "statistic": "sum",
+                        "temporality": "window",
+                        "source_field": "rows_examined_total",
+                    },
+                ],
+            }
+        )
+    payload = {
+        "dialect": "mysql",
+        "observations": observations,
+        "policy": {
+            "thresholds": [
+                {
+                    "metric_id": "duration.execution",
+                    "statistic": "max",
+                    "temporality": "window",
+                    "unit": "ms",
+                    "op": ">",
+                    "value": {"coefficient": WORKLOAD_MAX_DURATION_MS, "scale": 0},
+                },
+                {
+                    "metric_id": "rows.read",
+                    "statistic": "sum",
+                    "temporality": "window",
+                    "unit": "rows",
+                    "op": ">",
+                    "value": {"coefficient": WORKLOAD_MIN_ROWS_READ, "scale": 0},
+                },
+            ],
+            "ranking": {"metric_id": "duration.execution", "statistic": "sum", "temporality": "window", "unit": "ms"},
+        },
+    }
+    return payload, truncated
+
+
+def analyze_workload(report: SlowlogReport, *, liannu_bin: str) -> dict[str, Any]:
+    """把聚合结果交外部引擎做负载分析，返回披露节；分析不可用抛 LiannuWorkloadError。"""
+    payload, truncated = workload_input_from_report(report)
+    try:
+        analysis = run_workload(liannu_bin, payload)
+    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+        raise LiannuWorkloadError(f"workload analysis failed: {exc}") from exc
+    return {
+        "analysis": analysis,
+        "sent_records": len(report.top) - truncated,
+        "truncated": truncated,
+        "thresholds": {"max_duration_ms": WORKLOAD_MAX_DURATION_MS, "min_rows_read": WORKLOAD_MIN_ROWS_READ},
+    }

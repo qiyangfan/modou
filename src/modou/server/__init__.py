@@ -15,6 +15,7 @@ from fastmcp.exceptions import ToolError
 from modou import __version__
 from modou.ai.client import config_from_env
 from modou.changeset.pack import ChangesetValidationError, pack_changeset
+from modou.lint import engine as lint_engine
 from modou.optimize.pipeline import run_optimize
 from modou.params import PasswordUnavailableError, resolve_params
 from modou.replay.splitter import split_statements
@@ -72,14 +73,22 @@ def _register_pack(mcp: FastMCP, command_help: dict[str, str]) -> None:
         output: str | None = None,
         allow_legacy_names: bool = False,
         target_major: str = "8.0",
+        liannu_bin: str | None = None,
     ) -> dict[str, Any]:
         """Merge the changeset in sequence and attach destructive/lock-risk warnings."""
+        from modou.changeset.pack import LiannuPackError
+
         try:
             result = pack_changeset(
-                Path(changeset_dir), allow_legacy_names=allow_legacy_names, target_major=target_major
+                Path(changeset_dir),
+                allow_legacy_names=allow_legacy_names,
+                target_major=target_major,
+                liannu_bin=liannu_bin,
             )
         except ChangesetValidationError as exc:
             raise ToolError(f"changeset validation failed: {'; '.join(exc.errors)}") from exc
+        except LiannuPackError as exc:
+            raise ToolError(f"pack failed: {exc}") from exc
         except ValueError as exc:
             raise ToolError(f"pack failed: {exc}") from exc
         warnings_payload = [
@@ -364,29 +373,54 @@ def _register_lint(mcp: FastMCP, command_help: dict[str, str]) -> None:
         paths: list[str],
         skip_rule: list[str] | None = None,
         config: str | None = None,
+        liannu_bin: str | None = None,
+        catalog_snapshot: str | None = None,
+        fix_dry_run: bool = False,
+        fix: bool = False,
     ) -> dict[str, Any]:
         """Run static SQL rule checks (no database). AI residual review when BYOK env is set."""
         import os
 
         from modou.lint import PARSE_RULE_ID, RULES, lint_paths, result_to_json
+        from modou.lint import external as lint_external
         from modou.lint.config import LintConfigError, load_lint_config
         from modou.report.opinions import attach_ai_opinions
+        from modou.snapshot.export import build_catalog_from_file
 
         try:
             lint_config = load_lint_config(Path(config) if config else None)
         except LintConfigError as exc:
             raise ToolError(f"lint config error: {exc}") from exc
+        fix_requested = fix_dry_run or fix
+        if fix_requested and liannu_bin is None:
+            raise ToolError("lint failed: automatic fix requires liannu_bin")
         disabled = set(lint_config.disabled) | set(skip_rule or [])
         # PARSE.001 不在规则清单中，但同样可跳过
-        known_rule_ids = {rule.rule_id for rule in RULES} | {PARSE_RULE_ID}
-        unknown_rules = sorted(disabled - known_rule_ids)
-        if unknown_rules:
-            # 拼错的规则 id 必须拒绝，静默忽略会改变审核结果
-            raise ToolError(f"lint failed: unknown rule id(s) in skip/disable: {', '.join(unknown_rules)}")
+        builtin_known_ids = {rule.rule_id for rule in RULES} | {PARSE_RULE_ID}
+        catalog: dict[str, Any] | None = None
+        fix_outcome = None
         try:
-            result = lint_paths([Path(p) for p in paths], RULES, thresholds=lint_config.thresholds, disabled=disabled)
-        except (OSError, UnicodeDecodeError) as exc:
+            if catalog_snapshot is not None and liannu_bin is not None:
+                catalog = build_catalog_from_file(Path(catalog_snapshot), liannu_bin=liannu_bin)
+            result, fix_outcome = lint_external.run_lint_pipeline(
+                [Path(p) for p in paths],
+                RULES,
+                thresholds=lint_config.thresholds,
+                disabled=disabled,
+                builtin_known_ids=builtin_known_ids,
+                liannu_bin=liannu_bin,
+                catalog=catalog,
+                fix_requested=fix_requested,
+                write_back=fix,
+                run_lint=lint_paths,
+            )
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise ToolError(f"lint failed: {exc}") from exc
+        except lint_engine.LiannuLintError as exc:
+            raise ToolError(f"lint failed: {exc}") from exc
+
+        if fix_outcome is not None:
+            lint_external.attach_fix(result, fix_outcome, write_back=fix)
 
         opinions = _lint_opinions(result, config_from_env(dict(os.environ)))
         return {"exit_code": result.exit_code, "report": attach_ai_opinions(result_to_json(result), opinions)}
@@ -549,10 +583,11 @@ def _register_patrol_slowlog(mcp: FastMCP, command_help: dict[str, str]) -> None
     def patrol_slowlog(
         slowlog_file: str,
         top: int = 20,
+        liannu_bin: str | None = None,
     ) -> dict[str, Any]:
         """Aggregate a MySQL slow query log by query fingerprint (pt-query-digest semantics)."""
         from modou.patrol.report import slowlog_to_json
-        from modou.patrol.slowlog import analyze_slowlog
+        from modou.patrol.slowlog import LiannuWorkloadError, analyze_slowlog, analyze_workload
 
         try:
             report = analyze_slowlog(
@@ -560,6 +595,11 @@ def _register_patrol_slowlog(mcp: FastMCP, command_help: dict[str, str]) -> None
             )
         except OSError as exc:
             raise ToolError(f"cannot read slowlog: {exc}") from exc
+        if liannu_bin is not None:
+            try:
+                report.workload = analyze_workload(report, liannu_bin=liannu_bin)
+            except LiannuWorkloadError as exc:
+                raise ToolError(f"slowlog workload analysis failed: {exc}") from exc
         return {"exit_code": 0, "report": slowlog_to_json(report)}
 
 

@@ -8,6 +8,23 @@
 
 阈值（`[lint.thresholds]`，默认值）：`in_list` 100 · `offset` 10000 · `index_count` 10。
 
+## 外部规则源（opt-in）
+
+配置 `--liannu-bin`（Liannu CLI，contract 2.x）后，lint 追加外部规范审核作为第二
+规则源：217 条规则（SEM/DDL/PERF/STY/ANA/CNT 七包；MIG 迁移包引擎默认停用且 CLI
+暂无启用开关），同为本地确定性进程——零数据库、零容器、零网络。级别三档映射
+error→error / warning→warning / hint→info；外部规则 ID（如 `SEM.001`）原样保留，
+走同一跳过体系（`--skip-rule` 与 `[lint].disable`）。依赖缺位的规则按跳过披露
+（报告 `external.skipped_rules`），不静默省略。
+
+- **schema 目录增强**：`--catalog-snapshot <基线快照>` 由快照建表 DDL 构建引擎目录，
+  解锁依赖 schema 的规则（SEM/ANA/PERF 共 23 条）；未提供时这些规则按跳过披露。
+- **自动修正**：`--fix-dry-run`（干跑，输出统一 diff，不改文件）与 `--fix`
+  （写回后重新审核）。仅应用安全级修法；统计（applied/rolled_back/abandoned/
+  skipped_unsafe）进报告 `fix` 节；两者都要求 `--liannu-bin`。
+- 外部审核程序缺失/超时/输出不可解析 → 退出码 2（fail-closed，不产部分结论）。
+- 外部权威规则清单见引擎侧 `liannu rules --json` / 其 docs/rules.md（217 条）。
+
 工具命中（非 SOAR 规则，同走命中通道与跳过机制）：`PARSE.001` | warning |
 语句无法解析 | 解析器不支持该语法形态（版本条件注释 `/*!50700 ... */`、存储过程体等），
 逐语句记录、整轮不中断 | 人工复核；确认无需机器审核后 `--skip-rule PARSE.001` 关闭。

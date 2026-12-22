@@ -28,10 +28,22 @@
 
 ## 修订记录
 
+- **2026-12-22：Liannu 3.0.0 全面接入优化车道（正式扩大 2026-12-14 边界）**。
+  sqlglot 仍是 Modou 内核唯一的 SQL 解析依赖——Liannu 保持外部 CLI 子进程形态
+  （十入口对同一输入逐字节一致，CLI 面无信息损失），不进 Python 依赖树。
+  optimize 接入面从「SELECT 只读预检」扩为四项：SELECT 只读判定闸（不变）、
+  UPDATE/DELETE 结构闸（analyze 信封画像：单条语句 + 写目标可识别）、规范审核
+  发现与影子 EXPLAIN 计划结构发现并入（证据级，不改两级状态与退出码）、AI 改写
+  候选只读预检（拦截即丢弃披露）。全部 opt-in（--liannu-bin），未配置零行为变化；
+  共享适配层落位 `src/modou/liannu.py`（贴底层放置，lint/changeset/patrol 车道
+  与 snapshot 层均可向下消费）。lint/changeset/patrol 的接入由各自独立 change
+  承载（openspec/changes/2026-12-22-liannu3-*）。
 - **2026-12-14：Liannu 只读预检的边界**。sqlglot 仍是 Modou 内核唯一的 SQL
   解析器，负责输入校验、lint、候选分析与优化流程。optimize 可显式调用本机
   Liannu 2.0 CLI，仅在影子库启动前检查 SELECT；不增加 Modou 依赖，不替代
   sqlglot，也不接入 UPDATE/DELETE 或 lint。未配置 CLI 时保持原行为。
+  （2026-12-22 修订：写路径结构闸、规范审核与计划分析证据面、改写候选预检
+  已进 optimize；lint 等车道由后续 change 接入——见上一条。）
 - **2026-10-18：容器编排事实修订（testcontainers 未采纳）**。影子库生命周期
   实际落地为手搓 podman/docker CLI 编排（`replay/container.py`，150 行）：
   零额外依赖（重依赖红线）、podman/docker 命令面同构、本地与 CI 行为一致；

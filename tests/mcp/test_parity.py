@@ -148,6 +148,132 @@ class TestParity:
             (["SELECT * FROM orders WHERE user_id = 1"], liannu_bin),
         ]
 
+    def test_patrol_slowlog_cli_and_mcp_share_liannu_argument(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """patrol slowlog 的负载分析参数 CLI 与 MCP 同传。"""
+        from modou.patrol.slowlog import SlowlogReport
+
+        slow_file = tmp_path / "slow.log"
+        slow_file.write_text("", encoding="utf-8")
+        calls: list[str | None] = []
+
+        def fake_analyze(text, source, *, top=20, **_kwargs):
+            return SlowlogReport(source_file=source, entries_parsed=0, top=[])
+
+        def fake_workload(report, *, liannu_bin):
+            calls.append(liannu_bin)
+            report.workload = {"analysis": {"status": "PASS", "findings": []}, "sent_records": 0}
+            return report.workload
+
+        monkeypatch.setattr("modou.patrol.slowlog.analyze_slowlog", fake_analyze)
+        monkeypatch.setattr("modou.patrol.slowlog.analyze_workload", fake_workload)
+
+        import asyncio
+
+        async def call_mcp():
+            from fastmcp import Client
+
+            async with Client(build_mcp_server()) as client:
+                return await client.call_tool(
+                    "patrol_slowlog", {"slowlog_file": str(slow_file), "liannu_bin": "liannu"}
+                )
+
+        mcp_result = asyncio.run(call_mcp())
+        cli_result = CliRunner().invoke(app, ["patrol", "slowlog", str(slow_file), "--liannu-bin", "liannu"])
+
+        assert cli_result.exit_code == 0
+        assert mcp_result.data["exit_code"] == 0
+        assert calls == ["liannu", "liannu"]
+
+    def test_lint_cli_and_mcp_share_liannu_arguments(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """lint 的外部引擎参数（liannu_bin/catalog_snapshot）CLI 与 MCP 同传。"""
+        from modou import cli
+        from modou.lint.engine import LintResult
+
+        sql_file = tmp_path / "a.sql"
+        sql_file.write_text("SELECT * FROM t1;\n", encoding="utf-8")
+        snapshot_file = tmp_path / "baseline.json"
+        snapshot_file.write_text("{}", encoding="utf-8")  # 内容由 fake export_catalog 隔离
+        calls: list[dict] = []
+
+        def fake_lint_paths(_path_args, rules, **kwargs):
+            calls.append(dict(kwargs))
+            return LintResult()
+
+        monkeypatch.setattr(cli, "lint_paths", fake_lint_paths)
+        monkeypatch.setattr("modou.lint.lint_paths", fake_lint_paths)
+        monkeypatch.setattr(cli, "build_catalog_from_file", lambda *a, **k: {"version": 1, "schemas": []})
+        monkeypatch.setattr(
+            "modou.snapshot.export.build_catalog_from_file", lambda *a, **k: {"version": 1, "schemas": []}
+        )
+
+        import asyncio
+
+        async def call_mcp():
+            from fastmcp import Client
+
+            async with Client(build_mcp_server()) as client:
+                return await client.call_tool(
+                    "lint",
+                    {
+                        "paths": [str(sql_file)],
+                        "liannu_bin": "liannu",
+                        "catalog_snapshot": str(snapshot_file),
+                    },
+                )
+
+        mcp_result = asyncio.run(call_mcp())
+
+        cli_result = CliRunner().invoke(
+            app,
+            [
+                "lint",
+                str(sql_file),
+                "--liannu-bin",
+                "liannu",
+                "--catalog-snapshot",
+                str(snapshot_file),
+            ],
+        )
+
+        assert cli_result.exit_code == mcp_result.data["exit_code"] == 0
+        assert len(calls) == 2
+        for kwargs in calls:
+            assert kwargs.get("liannu_bin") == "liannu"
+            assert kwargs.get("catalog") == {"version": 1, "schemas": []}
+
+    def test_pack_cli_and_mcp_share_liannu_argument(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """pack 的外部审核参数 CLI 与 MCP 同传。"""
+        from modou import cli, server
+        from modou.changeset.pack import PackResult
+
+        changeset = tmp_path / "changeset"
+        changeset.mkdir()
+        (changeset / "V01__a.sql").write_text("CREATE TABLE t (id int);\n", encoding="utf-8")
+        (changeset / "manifest.txt").write_text("V01__a.sql\n", encoding="utf-8")
+        calls: list[dict] = []
+
+        def fake_pack(directory, *, liannu_bin=None, **_kwargs):
+            calls.append({"liannu_bin": liannu_bin})
+            return PackResult(packed_sql="-- packed\n")
+
+        monkeypatch.setattr(cli, "pack_changeset", fake_pack)
+        monkeypatch.setattr(server, "pack_changeset", fake_pack)
+
+        import asyncio
+
+        async def call_mcp():
+            from fastmcp import Client
+
+            async with Client(build_mcp_server()) as client:
+                return await client.call_tool("pack", {"changeset_dir": str(changeset), "liannu_bin": "liannu"})
+
+        mcp_result = asyncio.run(call_mcp())
+        cli_result = CliRunner().invoke(app, ["pack", str(changeset), "--liannu-bin", "liannu"])
+
+        assert cli_result.exit_code == 0
+        assert mcp_result.data["exit_code"] == 0
+        assert [c["liannu_bin"] for c in calls] == ["liannu", "liannu"]
+
 
 class TestDescriptionGuard:
     def test_tool_descriptions_non_empty(self) -> None:
