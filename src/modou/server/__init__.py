@@ -422,19 +422,10 @@ def _register_lint(mcp: FastMCP, command_help: dict[str, str]) -> None:
         if fix_outcome is not None:
             lint_external.attach_fix(result, fix_outcome, write_back=fix)
 
-        opinions = _lint_opinions(result, config_from_env(dict(os.environ)))
+        from modou.ai.lane_lint import residual_opinions
+
+        opinions = residual_opinions(result, config_from_env(dict(os.environ)))
         return {"exit_code": result.exit_code, "report": attach_ai_opinions(result_to_json(result), opinions)}
-
-
-def _lint_opinions(result: Any, ai_config: Any) -> list[AiOpinion]:
-    # AI 残留评审可选：未配置不联网，观点不影响退出码
-    if ai_config is None:
-        return []
-    from modou.ai.bundler import StatementUnit
-    from modou.ai.lane_lint import review_residual
-
-    units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
-    return review_residual(units, result.hits, ai_config)
 
 
 def _register_patrol_drift(mcp: FastMCP, command_help: dict[str, str]) -> None:

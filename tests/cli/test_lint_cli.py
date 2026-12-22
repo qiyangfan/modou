@@ -167,6 +167,8 @@ class TestLintExternalSourceCli:
             )
 
         monkeypatch.setattr("modou.cli.lint_paths", fake_lint_paths)
+        # 外部规则清单查询是真实子进程（CI 无 liannu），桩为空集
+        monkeypatch.setattr("modou.lint.external.external_rule_ids", lambda _bin: set())
         f = _write(tmp_path, "x.sql", "SELECT * FROM t WHERE a = 1\n")
         out = tmp_path / "lint.json"
         result = runner.invoke(app, ["lint", str(f), "--liannu-bin", "liannu", "--report-json", str(out)])
@@ -201,6 +203,7 @@ class TestLintFixOrdering:
             raise AssertionError("run_fix must not run before rule-id validation")
 
         monkeypatch.setattr(lint_external.liannu, "run_fix", fail_fix)
+        monkeypatch.setattr(lint_external, "external_rule_ids", lambda _bin: set())
         result = runner.invoke(app, ["lint", str(f), "--liannu-bin", "liannu", "--skip-rule", "NOT_A_RULE", "--fix"])
         assert result.exit_code == 2
         assert "unknown rule id" in result.output

@@ -79,17 +79,17 @@ class LiannuTextRun:
     stderr: str
 
 
-def run_json(
+def _run_subprocess(
     executable: str,
     args: list[str],
     *,
     stdin_text: str,
-    timeout: int = LIANNU_TIMEOUT_SECONDS,
-) -> LiannuRun:
-    """以列表参数运行外部引擎 JSON 子命令；进程与编码失败抛 LiannuInvocationError。"""
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    """以列表参数运行外部引擎子命令；进程与编码失败统一抛 LiannuInvocationError。"""
     command = [executable, *args]
     try:
-        completed = subprocess.run(  # noqa: S603  参数为列表且 shell=False，无注入面
+        return subprocess.run(  # noqa: S603  参数为列表且 shell=False，无注入面
             command,
             input=stdin_text,
             text=True,
@@ -108,6 +108,16 @@ def run_json(
     except OSError as exc:
         raise LiannuInvocationError(f"cannot run Liannu executable: {exc}") from exc
 
+
+def run_json(
+    executable: str,
+    args: list[str],
+    *,
+    stdin_text: str,
+    timeout: int = LIANNU_TIMEOUT_SECONDS,
+) -> LiannuRun:
+    """以列表参数运行外部引擎 JSON 子命令；进程与编码失败抛 LiannuInvocationError。"""
+    completed = _run_subprocess(executable, args, stdin_text=stdin_text, timeout=timeout)
     try:
         report = json.loads(completed.stdout)
     except (json.JSONDecodeError, TypeError) as exc:
@@ -365,26 +375,7 @@ def run_text(
     timeout: int = LIANNU_TIMEOUT_SECONDS,
 ) -> LiannuTextRun:
     """以列表参数运行外部引擎文本子命令（fix 等）；进程与编码失败抛 LiannuInvocationError。"""
-    command = [executable, *args]
-    try:
-        completed = subprocess.run(  # noqa: S603  参数为列表且 shell=False，无注入面
-            command,
-            input=stdin_text,
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-            shell=False,
-        )
-    except FileNotFoundError as exc:
-        raise LiannuInvocationError(f"cannot run Liannu executable {executable!r}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise LiannuInvocationError(f"Liannu timed out after {timeout}s") from exc
-    except UnicodeDecodeError as exc:
-        raise LiannuInvocationError("Liannu returned invalid UTF-8 output") from exc
-    except OSError as exc:
-        raise LiannuInvocationError(f"cannot run Liannu executable: {exc}") from exc
+    completed = _run_subprocess(executable, args, stdin_text=stdin_text, timeout=timeout)
     return LiannuTextRun(returncode=completed.returncode, stdout=completed.stdout, stderr=completed.stderr)
 
 

@@ -13,6 +13,7 @@ import typer
 
 from modou import __version__
 from modou.ai.client import config_from_env as ai_config_from_env
+from modou.ai.lane_lint import residual_opinions
 from modou.changeset.pack import ChangesetValidationError, LiannuPackError, pack_changeset
 from modou.db import MysqlParams
 from modou.lint import PARSE_RULE_ID, RULES, lint_paths
@@ -534,7 +535,7 @@ def lint(
         typer.echo(lint_external.attach_fix(result, fix_outcome, write_back=fix))
 
     # AI 残留评审可选：未配置时不联网，观点只写入报告且不影响退出码
-    opinions = _lint_ai_opinions(result, ai_config_from_env(dict(os.environ)))
+    opinions = residual_opinions(result, ai_config_from_env(dict(os.environ)))
 
     if report_json is not None:
         from modou.lint import result_to_json
@@ -542,17 +543,6 @@ def lint(
         _write_json_report(report_json, attach_ai_opinions(result_to_json(result), opinions))
     typer.echo(render_lint_text(result) + render_opinions_section(opinions))
     raise typer.Exit(code=result.exit_code)
-
-
-def _lint_ai_opinions(result: Any, ai_config: Any) -> list[AiOpinion]:
-    """AI 残留评审可选：未配置零网络，观点不影响退出码。"""
-    if ai_config is None:
-        return []
-    from modou.ai.bundler import StatementUnit
-    from modou.ai.lane_lint import review_residual
-
-    units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
-    return review_residual(units, result.hits, ai_config)
 
 
 # ── 洞察：patrol ─────────────────────────────────────────────────────────

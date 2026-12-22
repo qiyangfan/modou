@@ -201,6 +201,8 @@ class TestParity:
 
         monkeypatch.setattr(cli, "lint_paths", fake_lint_paths)
         monkeypatch.setattr("modou.lint.lint_paths", fake_lint_paths)
+        # 外部规则清单查询是真实子进程（CI 无 liannu），桩为空集
+        monkeypatch.setattr("modou.lint.external.external_rule_ids", lambda _bin: set())
         monkeypatch.setattr(cli, "build_catalog_from_file", lambda *a, **k: {"version": 1, "schemas": []})
         monkeypatch.setattr(
             "modou.snapshot.export.build_catalog_from_file", lambda *a, **k: {"version": 1, "schemas": []}

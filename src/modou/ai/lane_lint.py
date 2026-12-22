@@ -35,6 +35,14 @@ _SYSTEM_PROMPT = (
 )
 
 
+def residual_opinions(result: Any, ai_config: Any) -> list[AiOpinion]:
+    """lint 车道 AI 残留评审编排（CLI/MCP 共用单源）：未配置零网络返回空。"""
+    if ai_config is None:
+        return []
+    units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
+    return review_residual(units, result.hits, ai_config)
+
+
 def review_residual(
     units: Sequence[StatementUnit],
     hits: Sequence[Hit],
