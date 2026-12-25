@@ -15,7 +15,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from modou.diff.twoway import DriftConclusion, two_way_diff
-from modou.snapshot.model import DatabaseInventory, Snapshot, SnapshotMeta, TableDef
+from modou.snapshot.model import (
+    DatabaseInventory,
+    Snapshot,
+    SnapshotMeta,
+    TableDef,
+    sample_method_skipped,
+)
 from modou.snapshot.sample import json_safe_value
 
 ANCHOR_PRIMARY_KEY = "primary_key"
@@ -89,9 +95,10 @@ class SideState:
         if self.live_reader is not None:
             return self.live_reader(db_name, table)
         sample = table.sample
-        if sample is None or "skipped" in sample.method:
+        if sample is None or sample_method_skipped(sample.method):
             return None
-        anchor = ANCHOR_PRIMARY_KEY if "no_primary_key" not in sample.method else ANCHOR_WHOLE_ROW
+        # skipped_no_primary_key 已在上面过滤；此处剩余方式均按主键锚定
+        anchor = ANCHOR_PRIMARY_KEY
         return TableRows(
             columns=list(sample.columns),
             rows=[list(row) for row in sample.rows],

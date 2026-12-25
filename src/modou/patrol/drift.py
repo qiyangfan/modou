@@ -16,6 +16,7 @@ from modou.diff.twoway import (
     DriftConclusion,
     two_way_diff,
 )
+from modou.exitcode import EXIT_FINDINGS, EXIT_OK
 from modou.snapshot.model import DatabaseInventory
 
 __all__ = [
@@ -36,7 +37,7 @@ class DriftReport:
 
     @property
     def exit_code(self) -> int:
-        return 1 if self.conclusions else 0
+        return EXIT_FINDINGS if self.conclusions else EXIT_OK
 
     def count(self, category: str) -> int:
         return sum(1 for items in self.conclusions.values() for c in items if c.category == category)

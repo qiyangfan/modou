@@ -35,12 +35,24 @@ class StatementTypeError(Exception):
     """输入不是慢 SQL 支持的语句类型（SELECT/UPDATE/DELETE），映射输入错误。"""
 
 
+# 发现来源（报告 JSON 契约值，勿改拼写）
+FINDING_SOURCE_BUILTIN = "builtin"
+FINDING_SOURCE_ADVISORY = "advisory"
+FINDING_SOURCE_PLAN = "plan"
+
+
 @dataclass
 class Finding:
-    """确定性发现，无需实证的结论。"""
+    """语句发现：内置规则命中，或外部审核/计划分析的证据级条目。
+
+    source 取值 FINDING_SOURCE_BUILTIN / ADVISORY / PLAN（报告 JSON 契约值，勿改拼写）；
+    level 仅 evidence 级条目携带（审核原级别三档映射见 liannu_advisory.EXTERNAL_LEVEL_MAP）。
+    """
 
     code: str
     message: str
+    source: str = FINDING_SOURCE_BUILTIN
+    level: str | None = None
 
 
 @dataclass

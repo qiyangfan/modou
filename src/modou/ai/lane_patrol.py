@@ -7,16 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from modou.ai.client import (
-    DEFAULT_TIMEOUT_SECONDS,
-    AiCallError,
-    AiConfig,
-    Transport,
-    chat_content,
-    default_transport,
-    extract_json_array,
-)
-from modou.report.opinions import AiOpinion, degraded
+from modou.ai.client import DEFAULT_TIMEOUT_SECONDS, AiConfig, Transport, default_transport
+from modou.ai.lane_common import parse_opinions
+from modou.ai.lane_template import request_opinions
+from modou.report.opinions import AiOpinion
 
 LANE = "patrol"
 SUBJECT = "cross-signal"
@@ -42,29 +36,14 @@ def narrativize(
     if not signals:
         return []
     user_payload = {"inputs": summary_json.get("inputs") or {}, "signals": signals}
-    try:
-        content = chat_content(
-            config,
-            system=_SYSTEM_PROMPT,
-            user_payload=user_payload,
-            transport=transport,
-            timeout_seconds=timeout_seconds,
-        )
-    except AiCallError as exc:
-        return [degraded(LANE, SUBJECT, config.model, str(exc))]
-    items = extract_json_array(content)
-    if items is None:
-        # 回复不可解析时按调用失败降级。
-        return [degraded(LANE, SUBJECT, config.model, "unparsable reply (no JSON array)")]
-    opinions: list[AiOpinion] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        subject = item.get("subject")
-        text = item.get("opinion")
-        if subject != SUBJECT:
-            continue
-        if not isinstance(text, str) or not text.strip():
-            continue
-        opinions.append(AiOpinion(lane=LANE, subject=SUBJECT, opinion=text.strip(), model=config.model))
-    return opinions
+    # patrol 只接受指向跨信号主题的条目，与 parse_opinions 的白名单语义一致，复用公共解析
+    return request_opinions(
+        config,
+        system=_SYSTEM_PROMPT,
+        user_payload=user_payload,
+        lane=LANE,
+        subject=SUBJECT,
+        parse=lambda items: parse_opinions(items, LANE, {SUBJECT}, config.model),
+        transport=transport,
+        timeout_seconds=timeout_seconds,
+    )

@@ -13,6 +13,7 @@ writeFileSync(
   reportFile,
   JSON.stringify({
     report_version: 1,
+    report_kind: "verify",
     exit_code: 0,
     summary: { missing_execution: 0, wrong_execution: 0, historical_drift: 0 },
     env_errors: [],

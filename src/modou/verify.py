@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,11 +10,20 @@ from typing import Any
 import pymysql
 from pymysql.connections import Connection
 
-from modou.changeset.pack import ChangesetValidationError, PackResult, StatementWarning, pack_changeset, split_packed
+from modou.changeset.pack import (
+    WARNING_KIND_NOTICE,
+    WARNING_LEVEL_MEDIUM,
+    ChangesetValidationError,
+    PackResult,
+    StatementWarning,
+    pack_changeset,
+    split_packed,
+)
 from modou.diff.threeway import ObjectConclusion, three_way_diff
 from modou.replay import env as replay_env
 from modou.replay.container import ContainerRuntimeError, ShadowMySQL
 from modou.replay.replay import ReplayError, replay_statements
+from modou.replay.shadow_runner import run_with_shadow
 from modou.report.render import EXIT_DIFF, EXIT_ERROR, EXIT_OK, VerifyReport, render_text, report_to_json
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_database_inventory, read_meta
@@ -87,13 +95,13 @@ def run_verify(
         return failure
     if started is None:  # 与 failure 二选一；不用 assert，python -O 下仍生效
         return _outcome(EXIT_ERROR, pack=pack, errors=["shadow container did not start (unknown reason)"])
-    try:
-        return _verify_on_shadow(started, baseline, after, pack, requested_dbs, default_database, baseline_missing)
-    finally:
-        if not keep_container:
-            with contextlib.suppress(ContainerRuntimeError):
-                # 清理失败不能覆盖已产出的验收结论；残留容器可用 podman/docker ps 查找
-                started.close()
+    return run_with_shadow(
+        lambda: started,
+        lambda shadow: _verify_on_shadow(
+            shadow, baseline, after, pack, requested_dbs, default_database, baseline_missing
+        ),
+        keep_container=keep_container,
+    )
 
 
 def _append_dml_evidence_warning(pack: PackResult, baseline: Snapshot, after: Snapshot) -> None:
@@ -109,8 +117,8 @@ def _append_dml_evidence_warning(pack: PackResult, baseline: Snapshot, after: Sn
         StatementWarning(
             source_file="-",
             statement_index=0,
-            kind="notice",
-            level="medium",
+            kind=WARNING_KIND_NOTICE,
+            level=WARNING_LEVEL_MEDIUM,
             message=(
                 "验收证据缺口：变更集含数据语句（DML），但执行前后快照均未采样行，数据面未被验收，"
                 "本次结论仅覆盖结构面；如需数据面验收，请用 --sample-rows 重新采集快照。"

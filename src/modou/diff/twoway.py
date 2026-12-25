@@ -10,16 +10,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from modou.diff.threeway import (
+from modou.diff.render import (
     _OBJECT_CATEGORIES,
     MISSING_MARKER,
-    DimensionDiff,
     _render_check,
     _render_column,
     _render_foreign_key,
     _render_index,
     _render_table_options,
+    normalize_ddl,
 )
+from modou.diff.render import OBJECT_TYPE_LABELS as OBJECT_TYPE_LABELS
+from modou.diff.threeway import DimensionDiff
 from modou.snapshot.model import DatabaseInventory, ObjectDef, TableDef
 
 CATEGORY_ADDED = "added"
@@ -27,26 +29,10 @@ CATEGORY_REMOVED = "removed"
 CATEGORY_CHANGED = "changed"
 
 
-def _normalize_ddl(ddl: str) -> str:
-    """归一 DDL 空白，跨版本的换行和缩进不算漂移；比较和展示使用同一文本。"""
-    return " ".join(ddl.split())
-
-
 CATEGORY_LABELS: dict[str, str] = {
     CATEGORY_ADDED: "新增",
     CATEGORY_REMOVED: "缺失",
     CATEGORY_CHANGED: "定义变更",
-}
-
-# 对象类型中文名（两方/三方报告共用的单一事实源）
-OBJECT_TYPE_LABELS: dict[str, str] = {
-    "database": "库",
-    "table": "表",
-    "view": "视图",
-    "procedure": "存储过程",
-    "function": "函数",
-    "trigger": "触发器",
-    "event": "事件",
 }
 
 
@@ -211,7 +197,7 @@ def _diff_definition(
                 ],
             )
         ]
-    if _normalize_ddl(b_obj.ddl) == _normalize_ddl(c_obj.ddl):
+    if normalize_ddl(b_obj.ddl) == normalize_ddl(c_obj.ddl):
         return []
     return [
         DriftConclusion(
@@ -224,8 +210,8 @@ def _diff_definition(
                 DimensionDiff(
                     dimension="definition",
                     path=name,
-                    expected=_normalize_ddl(b_obj.ddl),
-                    actual=_normalize_ddl(c_obj.ddl),
+                    expected=normalize_ddl(b_obj.ddl),
+                    actual=normalize_ddl(c_obj.ddl),
                 )
             ],
         )

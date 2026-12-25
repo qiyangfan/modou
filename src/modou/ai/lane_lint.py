@@ -9,19 +9,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from modou.ai.bundler import DEFAULT_MAX_CHARS, DEFAULT_MAX_STATEMENTS, StatementUnit, bundle_units
-from modou.ai.client import (
-    DEFAULT_TIMEOUT_SECONDS,
-    AiCallError,
-    AiConfig,
-    Transport,
-    chat_content,
-    default_transport,
-    extract_json_array,
-)
+from modou.ai.client import DEFAULT_TIMEOUT_SECONDS, AiConfig, Transport, default_transport
 from modou.ai.injector import render_rule_context
 from modou.ai.lane_common import parse_opinions
+from modou.ai.lane_template import request_opinions
 from modou.lint.engine import Hit
-from modou.report.opinions import AiOpinion, degraded
+from modou.report.opinions import AiOpinion
 
 LANE = "lint"
 
@@ -77,21 +70,16 @@ def _review_batch(
     user_payload: dict[str, Any] = {"statements": [{"subject": unit.subject, "sql": unit.sql} for unit in batch]}
     if rule_context:
         user_payload["static_rule_hits"] = rule_context
-    try:
-        content = chat_content(
-            config,
-            system=_SYSTEM_PROMPT,
-            user_payload=user_payload,
-            transport=transport,
-            timeout_seconds=timeout_seconds,
-        )
-    except AiCallError as exc:
-        return [degraded(LANE, _batch_subject(batch), config.model, str(exc))]
-    items = extract_json_array(content)
-    if items is None:
-        # 回复不可解析时按调用失败降级。
-        return [degraded(LANE, _batch_subject(batch), config.model, "unparsable reply (no JSON array)")]
-    return parse_opinions(items, LANE, subjects, config.model)
+    return request_opinions(
+        config,
+        system=_SYSTEM_PROMPT,
+        user_payload=user_payload,
+        lane=LANE,
+        subject=_batch_subject(batch),
+        parse=lambda items: parse_opinions(items, LANE, subjects, config.model),
+        transport=transport,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def _batch_subject(batch: list[StatementUnit]) -> str:

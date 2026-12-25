@@ -176,7 +176,7 @@ class TestPatrolSummarizeCli:
         def must_not_call(*args, **_):
             raise AssertionError("AI narrative must not run without BYOK config")
 
-        monkeypatch.setattr("modou.ai.lane_patrol.narrativize", must_not_call)
+        monkeypatch.setattr("modou.cli.narrativize", must_not_call)
         drift = self._drift_json(tmp_path)
         out = tmp_path / "summary.json"
         result = runner.invoke(app, ["patrol", "summarize", "--drift", str(drift), "--report-json", str(out)])
@@ -197,7 +197,7 @@ class TestPatrolSummarizeCli:
             assert config.model == "glm-4.7"
             return [AiOpinion(lane="patrol", subject="cross-signal", opinion="漂移与慢日志相互印证。", model="glm-4.7")]
 
-        monkeypatch.setattr("modou.ai.lane_patrol.narrativize", fake_narrative)
+        monkeypatch.setattr("modou.cli.narrativize", fake_narrative)
         drift = self._drift_json(tmp_path)
         out = tmp_path / "summary.json"
         result = runner.invoke(app, ["patrol", "summarize", "--drift", str(drift), "--report-json", str(out)])

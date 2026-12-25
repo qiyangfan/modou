@@ -296,3 +296,16 @@ class TestReviewRegressions:
         sql = build_sample_sql("shop", table, limit=5)
         assert "`full_name`" not in sql
         assert "`id`" in sql
+
+
+class TestSampleMethodVocabulary:
+    def test_skipped_prefix_detection(self) -> None:
+        """kernel 子串嗅探已替换为词汇表判定；skipped_ 前缀语义在此锁定。"""
+        from modou.snapshot.model import (
+            SAMPLE_METHOD_PRIMARY_KEY_ASC,
+            SAMPLE_METHOD_SKIPPED_NO_PRIMARY_KEY,
+            sample_method_skipped,
+        )
+
+        assert sample_method_skipped(SAMPLE_METHOD_SKIPPED_NO_PRIMARY_KEY)
+        assert not sample_method_skipped(SAMPLE_METHOD_PRIMARY_KEY_ASC)

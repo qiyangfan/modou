@@ -8,6 +8,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, overload
 
+from modou.exitcode import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK
+from modou.patrol.unused_indexes import (
+    STATUS_CONFIRMED_UNUSED,
+    STATUS_INSUFFICIENT_DATA,
+    STATUS_LOW_USE,
+)
+
 REPORT_VERSION = 1
 
 _KIND_BY_SIGNAL = {
@@ -75,9 +82,9 @@ def summarize_reports(
             "exit_code": _exit_code(unused, "unused"),
             "uptime_seconds": unused.get("uptime_seconds"),
             "observe_days": unused.get("observe_days"),
-            "confirmed_unused": sum(1 for u in usage_items if u.get("status") == "confirmed_unused"),
-            "low_use": sum(1 for u in usage_items if u.get("status") == "low_use"),
-            "insufficient_data": sum(1 for u in usage_items if u.get("status") == "insufficient_data"),
+            "confirmed_unused": sum(1 for u in usage_items if u.get("status") == STATUS_CONFIRMED_UNUSED),
+            "low_use": sum(1 for u in usage_items if u.get("status") == STATUS_LOW_USE),
+            "insufficient_data": sum(1 for u in usage_items if u.get("status") == STATUS_INSUFFICIENT_DATA),
             "redundant": len(redundancies),
             "items": [
                 {
@@ -109,7 +116,11 @@ def summarize_reports(
 
     exit_codes = [int(signal["exit_code"]) for signal in signals.values()]
     # 取输入报告最严重档：2=有环境错误，1=有发现，0=无发现
-    summary_exit = 2 if any(code >= 2 for code in exit_codes) else (1 if any(code >= 1 for code in exit_codes) else 0)
+    summary_exit = (
+        EXIT_ERROR
+        if any(code >= EXIT_ERROR for code in exit_codes)
+        else (EXIT_FINDINGS if any(code >= EXIT_FINDINGS for code in exit_codes) else EXIT_OK)
+    )
     return {
         "report_kind": "patrol_summary",
         "report_version": REPORT_VERSION,

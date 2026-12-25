@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,8 +23,16 @@ from modou.liannu import (
     run_analysis,
     run_plan_analysis,
 )
+from modou.liannu_advisory import (
+    ADVISORY_UNKNOWN_RULE,
+    advisory_engine_version,
+    advisory_findings,
+    merge_skipped_rules,
+)
 from modou.optimize.advisor import AdvisorConfig, build_schema_summary, fetch_candidates
 from modou.optimize.candidates import (
+    FINDING_SOURCE_ADVISORY,
+    FINDING_SOURCE_PLAN,
     MAX_CANDIDATES_PER_STATEMENT,
     IndexCandidate,
     StatementAnalysis,
@@ -50,6 +57,7 @@ from modou.optimize.report import EXIT_ERROR, EXIT_OK, STATUS_MEASURED, STATUS_U
 from modou.optimize.sideeffects import DEFAULT_INDEX_COUNT_LIMIT, check_candidate_side_effects
 from modou.replay import env as replay_env
 from modou.replay.container import ContainerRuntimeError, ShadowMySQL
+from modou.replay.shadow_runner import run_with_shadow
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_meta
 from modou.snapshot.model import Snapshot, TableDef
@@ -223,21 +231,13 @@ def _advisory_findings(envelope: dict[str, Any]) -> list[dict[str, str]]:
     """把规范审核条目映射为语句发现（证据级，带来源标注）。"""
     return [
         {
-            "code": str(item.get("rule", "UNKNOWN")),
+            "code": str(item.get("rule", ADVISORY_UNKNOWN_RULE)),
             "message": str(item.get("message", "")),
-            "source": "advisory",
+            "source": FINDING_SOURCE_ADVISORY,
             "level": str(item.get("level", "hint")),
         }
-        for item in envelope["advisory"].get("advisories", [])
+        for item in advisory_findings(envelope)
     ]
-
-
-def _merge_skipped_rules(external: dict[str, Any], envelope: dict[str, Any]) -> None:
-    """记录因依赖缺位被跳过的审核规则（显式披露，不静默省略）。"""
-    for skipped in envelope["advisory"].get("skipped_rules", []):
-        label = f"{skipped.get('rule')}（缺 {skipped.get('missing')}）"
-        if label not in external["skipped_rules"]:
-            external["skipped_rules"].append(label)
 
 
 def _external_check_section(external: dict[str, Any]) -> dict[str, Any]:
@@ -273,9 +273,9 @@ def _run_external_gates(
                 check_write_structure(envelope)
             except LiannuStructureError as exc:
                 return [f"statement #{position}: {exc}"], []
-        external["engine_version"] = envelope["report"].get("engine_version")
+        external["engine_version"] = advisory_engine_version(envelope)
         external["advisory_by_position"][position] = _advisory_findings(envelope)
-        _merge_skipped_rules(external, envelope)
+        merge_skipped_rules(envelope, external["skipped_rules"])
     return [], []
 
 
@@ -323,14 +323,11 @@ def run_optimize(
         )
 
     resolved_image = image or f"mysql:{version_series(baseline.meta.server_version)}"
-    try:
-        started = ShadowMySQL.start(resolved_image, cli=container_cli)
-    except ContainerRuntimeError as exc:
-        return _error_outcome([f"shadow container failed: {exc}"], external=external)
-    try:
+
+    def body(shadow: ShadowMySQL) -> OptimizeOutcome:
         return _guard_shadow_call(
             lambda: _optimize_on_shadow(
-                started,
+                shadow,
                 baseline,
                 analyses,
                 involved_dbs,
@@ -341,10 +338,13 @@ def run_optimize(
                 external,
             )
         )
-    finally:
-        if not keep_container:
-            with contextlib.suppress(ContainerRuntimeError):
-                started.close()
+
+    try:
+        started = ShadowMySQL.start(resolved_image, cli=container_cli)
+    except ContainerRuntimeError as exc:
+        # 容器拉起失败是环境错误；body 内无 start/close 路径，CRE 不会从这里产生
+        return _error_outcome([f"shadow container failed: {exc}"], external=external)
+    return run_with_shadow(lambda: started, body, keep_container=keep_container)
 
 
 def _guard_shadow_call(call: Callable[[], OptimizeOutcome]) -> OptimizeOutcome:
@@ -474,7 +474,10 @@ def _measure_statement(
         conn, analysis, kept, env_failed, tables_map, index_count_limit, actual_before, baseline_plan
     )
 
-    findings = [{"code": f.code, "message": f.message} for f in analysis.findings]
+    findings = [
+        {"code": f.code, "message": f.message, "source": f.source, **({"level": f.level} if f.level else {})}
+        for f in analysis.findings
+    ]
     if external is not None:
         findings.extend(external["advisory_by_position"].get(position, []))
     if liannu_bin is not None and external is not None and plan_text is not None:
@@ -543,7 +546,7 @@ def _merge_plan_findings(
         {
             "code": str(item.get("rule", "PLAN")),
             "message": str(item.get("message", "")),
-            "source": "plan",
+            "source": FINDING_SOURCE_PLAN,
         }
         for item in plan_report.get("findings", [])
     ]

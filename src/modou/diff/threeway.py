@@ -10,13 +10,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
+from modou.diff.render import (
+    _DIMENSION_LABELS,
+    _OBJECT_CATEGORIES,
+    MISSING_MARKER,
+    _render_check,
+    _render_column,
+    _render_foreign_key,
+    _render_index,
+    _render_table_options,
+    normalize_ddl,
+)
 from modou.snapshot.model import (
-    CheckDef,
-    ColumnDef,
     DatabaseInventory,
-    ForeignKeyDef,
-    IndexDef,
-    IndexPart,
     ObjectDef,
     TableDef,
 )
@@ -28,31 +34,6 @@ KIND_DRIFT = "historical_drift"
 
 class DiffInvariantError(Exception):
     """三方分类的内部不变量被破坏，属编程错误，必须向上抛出。"""
-
-
-MISSING_MARKER = "<missing>"
-
-_OBJECT_CATEGORIES: list[tuple[str, str]] = [
-    # (inventory 属性, object_type)
-    ("tables", "table"),
-    ("views", "view"),
-    ("procedures", "procedure"),
-    ("functions", "function"),
-    ("triggers", "trigger"),
-    ("events", "event"),
-]
-
-_DIMENSION_LABELS: dict[str, str] = {
-    "existence": "存在性",
-    "options": "表选项",
-    "columns": "列",
-    "indexes": "索引",
-    "foreign_keys": "外键",
-    "check_constraints": "检查约束",
-    "definition": "定义",
-    "charset": "库字符集",
-    "collation": "库排序规则",
-}
 
 
 @dataclass
@@ -313,8 +294,8 @@ def _definition_dimension_findings(
                 DimensionDiff(
                     dimension="definition",
                     path=e_obj.name,
-                    expected=_compact_ddl(e_obj.ddl),
-                    actual=_compact_ddl(a_obj.ddl),
+                    expected=normalize_ddl(e_obj.ddl),
+                    actual=normalize_ddl(a_obj.ddl),
                 )
             ],
         )
@@ -351,49 +332,3 @@ def _classify_items(
             )
         )
     return findings
-
-
-def _render_table_options(options: tuple[Any, ...]) -> str:
-    engine, collation, comment, create_options = options
-    return f"engine={engine} collation={collation} comment={comment!r} options={create_options!r}"
-
-
-def _render_column(column: ColumnDef) -> str:
-    # 参与相等性比较的字段都必须出现在渲染文本中；缺 collation/comment 时两侧文本相同，读者看不出差异
-    nullability = "NULL" if column.nullable else "NOT NULL"
-    default = f" default={column.default!r}" if column.default is not None else ""
-    extra = f" extra={column.extra}" if column.extra else ""
-    generated = f" as({column.generation_expression})" if column.generation_expression else ""
-    collation = f" collation={column.collation}" if column.collation else ""
-    comment = f" comment={column.comment!r}" if column.comment else ""
-    return f"{column.column_type} {nullability}{default}{extra}{generated}{collation}{comment} ordinal={column.ordinal}"
-
-
-def _render_index(index: IndexDef) -> str:
-    parts = ",".join(_render_index_part(part) for part in index.parts)
-    uniqueness = "unique" if index.unique else "index"
-    return f"{uniqueness}({parts})"
-
-
-def _render_index_part(part: IndexPart) -> str:
-    if part.expression:
-        text = part.expression
-    elif part.sub_part:
-        text = f"{part.column}({part.sub_part})"
-    else:
-        text = part.column
-    # 降序方向是结构的一部分，缺省时两侧渲染相同
-    return f"{text} {part.direction}" if part.direction == "D" else text
-
-
-def _render_foreign_key(fk: ForeignKeyDef) -> str:
-    return f"{fk.columns}->{fk.ref_table}.{fk.ref_columns} on_update={fk.on_update} on_delete={fk.on_delete}"
-
-
-def _render_check(check: CheckDef) -> str:
-    return f"{check.expression} enforced={check.enforced}"
-
-
-def _compact_ddl(ddl: str) -> str:
-    """把 DDL 压缩为单行摘要。"""
-    return " ".join(ddl.split())

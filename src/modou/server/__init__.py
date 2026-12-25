@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from modou import __version__
-from modou.ai.client import config_from_env
+from modou.ai import facade as ai_facade
 from modou.changeset.pack import ChangesetValidationError, pack_changeset
 from modou.lint import engine as lint_engine
 from modou.optimize.pipeline import run_optimize
@@ -167,20 +167,18 @@ def _verify_opinions(
     default_database: str | None,
     allow_legacy_names: bool,
 ) -> list[AiOpinion]:
-    import os
-
-    ai_config = config_from_env(dict(os.environ))
-    if ai_config is None:
-        return []
+    from modou.ai.facade import opinions_if_configured
     from modou.ai.lane_verify import attribute_findings
 
-    return attribute_findings(
-        outcome.report_json,
-        Path(changeset_dir),
-        baseline_snapshot,
-        config=ai_config,
-        default_database=default_database,
-        allow_legacy_names=allow_legacy_names,
+    return opinions_if_configured(
+        lambda config: attribute_findings(
+            outcome.report_json,
+            Path(changeset_dir),
+            baseline_snapshot,
+            config=config,
+            default_database=default_database,
+            allow_legacy_names=allow_legacy_names,
+        )
     )
 
 
@@ -348,15 +346,13 @@ def _register_optimize(mcp: FastMCP, command_help: dict[str, str]) -> None:
             statements = split_statements(Path(statements_file).read_text(encoding="utf-8"))
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
             raise ToolError(f"cannot load inputs: {exc}") from exc
-        import os
-
         outcome = run_optimize(
             statements,
             baseline_snapshot,
             default_database=default_database,
             image=image,
             container_cli=container_cli,
-            advisor_config=config_from_env(dict(os.environ)),
+            advisor_config=ai_facade.ai_config(),
             index_count_limit=index_count_limit,
             keep_container=keep_container,
             liannu_bin=liannu_bin,
@@ -379,8 +375,6 @@ def _register_lint(mcp: FastMCP, command_help: dict[str, str]) -> None:
         fix: bool = False,
     ) -> dict[str, Any]:
         """Run static SQL rule checks (no database). AI residual review when BYOK env is set."""
-        import os
-
         from modou.lint import PARSE_RULE_ID, RULES, lint_paths, result_to_json
         from modou.lint import external as lint_external
         from modou.lint.config import LintConfigError, load_lint_config
@@ -422,9 +416,10 @@ def _register_lint(mcp: FastMCP, command_help: dict[str, str]) -> None:
         if fix_outcome is not None:
             lint_external.attach_fix(result, fix_outcome, write_back=fix)
 
+        from modou.ai.facade import opinions_if_configured
         from modou.ai.lane_lint import residual_opinions
 
-        opinions = residual_opinions(result, config_from_env(dict(os.environ)))
+        opinions = opinions_if_configured(lambda config: residual_opinions(result, config))
         return {"exit_code": result.exit_code, "report": attach_ai_opinions(result_to_json(result), opinions)}
 
 
@@ -496,8 +491,7 @@ def _register_patrol_unused_indexes(mcp: FastMCP, command_help: dict[str, str], 
             # 0 天观察窗会让「确认未用」失去门槛
             raise ToolError("observe_days must be >= 1")
         if dsn is not None:
-            usages, uptime = _live_usages(dsn, database, host, port, user, password, observe_days)
-            redundancies: list[Any] = []
+            usages, redundancies, uptime = _live_usages(dsn, database or [], host, port, user, password, observe_days)
         elif snapshot is not None:
             usages = []
             uptime = None
@@ -512,19 +506,15 @@ def _register_patrol_unused_indexes(mcp: FastMCP, command_help: dict[str, str], 
 
 def _live_usages(
     dsn: str,
-    database: list[str] | None,
+    database: list[str],
     host: str | None,
     port: int | None,
     user: str | None,
     password: str | None,
     observe_days: int,
-) -> tuple[list[Any], int | None]:
-    from modou.patrol.unused_indexes import (
-        PerformanceSchemaDisabledError,
-        collect_from_live,
-        judge_unused_indexes,
-        read_index_io_counts,
-    )
+) -> tuple[list[Any], list[Any], int | None]:
+    """活库模式：多库收集走内核 collect_and_judge_many 单源流程。"""
+    from modou.patrol.unused_indexes import PerformanceSchemaDisabledError, collect_and_judge_many
 
     if not database:
         raise ToolError("database list is required with dsn")
@@ -536,21 +526,15 @@ def _live_usages(
     except Exception as exc:
         # 建连失败必须转成工具错误，否则会被 mask 成无信息文案
         raise ToolError(f"unused-indexes failed: {exc}") from exc
-    usages: list[Any] = []
-    uptime: int | None = None
     try:
-        for db_name in dict.fromkeys(database):
-            inventory, db_uptime = collect_from_live(conn, db_name)
-            uptime = db_uptime
-            counts = read_index_io_counts(conn, db_name)
-            usages.extend(judge_unused_indexes(inventory, counts, uptime_seconds=db_uptime, observe_days=observe_days))
+        usages, redundancies, uptime = collect_and_judge_many(conn, database, observe_days=observe_days)
     except PerformanceSchemaDisabledError as exc:
         raise ToolError(str(exc)) from exc
     except Exception as exc:
         raise ToolError(f"unused-indexes failed: {exc}") from exc
     finally:
         conn.close()
-    return usages, uptime
+    return usages, redundancies, uptime
 
 
 def _snapshot_redundancies(snapshot: str) -> list[Any]:
@@ -605,8 +589,6 @@ def _register_patrol_summarize(mcp: FastMCP, command_help: dict[str, str]) -> No
         slowlog: str | None = None,
     ) -> dict[str, Any]:
         """Cross-signal patrol digest from existing reports. AI narrative when BYOK env is set."""
-        import os
-
         from modou.ai.lane_patrol import narrativize
         from modou.patrol.summary import SummaryInputError, summarize_reports
         from modou.report.opinions import attach_ai_opinions
@@ -628,10 +610,9 @@ def _register_patrol_summarize(mcp: FastMCP, command_help: dict[str, str]) -> No
             )
         except SummaryInputError as exc:
             raise ToolError(f"patrol summarize failed: {exc}") from exc
-        ai_config = config_from_env(dict(os.environ))
-        opinions: list[AiOpinion] = []
-        if ai_config is not None:
-            opinions = narrativize(report, config=ai_config)
+        from modou.ai.facade import opinions_if_configured
+
+        opinions = opinions_if_configured(lambda config: narrativize(report, config=config))
         return {"exit_code": int(report["exit_code"]), "report": attach_ai_opinions(report, opinions)}
 
 

@@ -48,7 +48,7 @@ class LoadedReport:
 
 
 def load_report(path: Path) -> LoadedReport:
-    """加载并校验报告；verify v1 无 report_kind，按 summary 形状识别。"""
+    """加载并校验报告；所有报告已统一携带 report_kind，按声明值识别。"""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -56,11 +56,6 @@ def load_report(path: Path) -> LoadedReport:
     if not isinstance(raw, dict):
         raise ReportLoadError(f"report {path} is not a JSON object")
     kind = raw.get("report_kind")
-    if kind is None:
-        # verify v1 没有 report_kind，按 summary 形状识别。
-        summary = raw.get("summary")
-        if isinstance(summary, dict) and "missing_execution" in summary and raw.get("report_version") == 1:
-            kind = "verify"
     if not isinstance(kind, str) or kind not in SUPPORTED_REPORTS:
         raise ReportLoadError(f"unknown report kind {kind!r} in {path}")
     version = raw.get("report_version")

@@ -15,6 +15,12 @@ import sqlglot.errors
 import sqlglot.expressions as exp
 
 from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
+from modou.liannu_advisory import (
+    EXTERNAL_LEVEL_MAP,
+    advisory_engine_version,
+    advisory_findings,
+    merge_skipped_rules,
+)
 from modou.replay.splitter import split_statements, unwrap_version_conditional
 
 LEVEL_ERROR = "error"
@@ -26,7 +32,6 @@ PARSE_RULE_ID = "PARSE.001"
 PARSE_SUGGESTION = "人工复核该语句的影响；确认无需机器审核后可用 --skip-rule PARSE.001 关闭此类提示。"
 
 # 外部审核级别三档 → 内置级别三档的映射
-_EXTERNAL_LEVEL_MAP = {"error": LEVEL_ERROR, "warning": LEVEL_WARNING, "hint": LEVEL_INFO}
 
 
 class LiannuLintError(Exception):
@@ -133,10 +138,10 @@ def _external_advisory(
         envelope = run_analysis(liannu_bin, text, catalog=catalog)
     except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
         raise LiannuLintError(f"external advisory failed: {exc}") from exc
-    result.engine_version = envelope["report"].get("engine_version")
+    result.engine_version = advisory_engine_version(envelope)
     statements = split_statements(text)
     start_lines = _statement_start_lines(text, statements)
-    for item in envelope["advisory"].get("advisories", []):
+    for item in advisory_findings(envelope):
         rule_id = str(item.get("rule", "UNKNOWN"))
         if rule_id in disabled_rules:
             continue
@@ -154,17 +159,14 @@ def _external_advisory(
         result.hits.append(
             Hit(
                 rule_id=rule_id,
-                level=_EXTERNAL_LEVEL_MAP.get(str(item.get("level", "hint")), LEVEL_INFO),
+                level=EXTERNAL_LEVEL_MAP.get(str(item.get("level", "hint")), LEVEL_INFO),
                 file=filename,
                 line=line,
                 message=str(item.get("message", "")),
                 suggestion=str(item.get("suggestion") or f"参见外部规则 {rule_id} 的规范说明。"),
             )
         )
-    for skipped in envelope["advisory"].get("skipped_rules", []):
-        label = f"{skipped.get('rule')}（缺 {skipped.get('missing')}）"
-        if label not in result.external_skipped_rules:
-            result.external_skipped_rules.append(label)
+    merge_skipped_rules(envelope, result.external_skipped_rules)
 
 
 def lint_sql_text(

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-import typer
 
+from modou.params import PasswordUnavailableError
 from modou.params import resolve_params as _resolve_params
 
 
@@ -48,8 +48,15 @@ def test_flag_beats_env_and_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
     assert params.password == "flagpass"
 
 
-def test_missing_password_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_password_prompts_via_injected_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """缺口令且允许提示时，调用注入的 prompt 实现（CLI 注入 typer.prompt）。"""
     monkeypatch.delenv("MOUDO_MYSQL_PASSWORD", raising=False)
-    monkeypatch.setattr(typer, "prompt", lambda *args, **_: "prompted")
-    params = _resolve_params(None, "h", None, None, None)
+    params = _resolve_params(None, "h", None, None, None, prompt=lambda _message: "prompted")
     assert params.password == "prompted"
+
+
+def test_allow_prompt_without_prompt_impl_is_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """允许提示但未注入 prompt 实现：属配置错误，报错而不是挂起或隐式依赖框架。"""
+    monkeypatch.delenv("MOUDO_MYSQL_PASSWORD", raising=False)
+    with pytest.raises(PasswordUnavailableError):
+        _resolve_params(None, "h", None, None, None)

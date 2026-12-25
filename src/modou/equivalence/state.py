@@ -11,7 +11,7 @@ from pathlib import Path
 from pymysql.connections import Connection
 
 from modou.equivalence.kernel import SideState, live_row_reader
-from modou.params import mask_dsn, resolve_params
+from modou.params import PromptFn, mask_dsn, resolve_params
 from modou.snapshot.compat import unsupported_version_errors
 from modou.snapshot.introspect import read_database_inventory, read_meta
 from modou.snapshot.model import Snapshot, snapshot_from_json
@@ -37,6 +37,7 @@ def resolve_side(
     port: int | None = None,
     user: str | None = None,
     password: str | None = None,
+    prompt: PromptFn | None = None,
 ) -> tuple[SideState, Connection | None]:
     """解析单侧状态；实时侧返回打开的连接（行读取延迟到比对期），调用方负责关闭。
 
@@ -47,7 +48,7 @@ def resolve_side(
         return SideState.from_snapshot(load_snapshot_file(Path(value), label), display=str(value)), None
     if not databases:
         raise ValueError(f"--database is required when {label} is a live DSN")
-    params = resolve_params(value, host, port, user, password, allow_prompt=allow_prompt)
+    params = resolve_params(value, host, port, user, password, allow_prompt=allow_prompt, prompt=prompt)
     conn = params.connect()
     try:
         meta = read_meta(conn)

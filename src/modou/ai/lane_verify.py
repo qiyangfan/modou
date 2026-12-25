@@ -10,14 +10,12 @@ from typing import Any
 
 from modou.ai.client import (
     DEFAULT_TIMEOUT_SECONDS,
-    AiCallError,
     AiConfig,
     Transport,
-    chat_content,
     default_transport,
-    extract_json_array,
 )
 from modou.ai.lane_common import parse_opinions
+from modou.ai.lane_template import request_opinions
 from modou.ai.slicer import slice_schema
 from modou.changeset.pack import pack_changeset, split_packed
 from modou.report.opinions import AiOpinion, degraded
@@ -70,21 +68,16 @@ def attribute_findings(
         "statements": statements,
         "schema": schema,
     }
-    try:
-        content = chat_content(
-            config,
-            system=_SYSTEM_PROMPT,
-            user_payload=user_payload,
-            transport=transport,
-            timeout_seconds=timeout_seconds,
-        )
-    except AiCallError as exc:
-        return [degraded(LANE, "report", config.model, str(exc))]
-    items = extract_json_array(content)
-    if items is None:
-        # 回复不可解析时按调用失败降级。
-        return [degraded(LANE, "report", config.model, "unparsable reply (no JSON array)")]
-    return parse_opinions(items, LANE, conclusion_subjects, config.model)
+    return request_opinions(
+        config,
+        system=_SYSTEM_PROMPT,
+        user_payload=user_payload,
+        lane=LANE,
+        subject="report",
+        parse=lambda items: parse_opinions(items, LANE, conclusion_subjects, config.model),
+        transport=transport,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def _extract_facts(report_json: dict[str, Any]) -> tuple[set[str], list[dict[str, Any]], dict[str, Any] | None] | None:

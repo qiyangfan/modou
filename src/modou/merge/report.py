@@ -5,14 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from modou.exitcode import EXIT_ERROR as EXIT_ERROR
+from modou.exitcode import EXIT_FINDINGS as EXIT_FINDINGS
+from modou.exitcode import EXIT_OK as EXIT_OK
 from modou.textutil import one_line as _one_line
 
 REPORT_VERSION = 1
 REPORT_KIND = "merge"
 
-EXIT_OK = 0
-EXIT_GATE_FAILED = 1
-EXIT_ERROR = 2
+EXIT_GATE_FAILED = EXIT_FINDINGS
 
 
 @dataclass

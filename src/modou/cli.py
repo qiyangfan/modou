@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import pymysql.err
 import typer
 
 from modou import __version__
-from modou.ai.client import config_from_env as ai_config_from_env
+from modou.ai import facade as ai_facade
+from modou.ai.facade import opinions_if_configured
 from modou.ai.lane_lint import residual_opinions
+from modou.ai.lane_patrol import narrativize
+from modou.ai.lane_verify import attribute_findings
 from modou.changeset.pack import ChangesetValidationError, LiannuPackError, pack_changeset
 from modou.db import MysqlParams
+from modou.exitcode import EXIT_ERROR
 from modou.lint import PARSE_RULE_ID, RULES, lint_paths
 from modou.lint import engine as lint_engine
 from modou.lint import external as lint_external
@@ -25,11 +28,15 @@ from modou.optimize.pipeline import run_optimize
 from modou.params import resolve_params
 from modou.patrol.unused_indexes import DEFAULT_OBSERVE_DAYS
 from modou.replay.splitter import split_statements
-from modou.report.opinions import AiOpinion, attach_ai_opinions, render_opinions_section
+from modou.report.opinions import attach_ai_opinions, render_opinions_section
 from modou.snapshot.capture import capture_to_file
 from modou.snapshot.export import build_catalog_from_file
 from modou.snapshot.model import Snapshot, snapshot_from_json
 from modou.verify import VerifyInputError, run_verify
+
+if TYPE_CHECKING:
+    from modou.patrol.unused_indexes import IndexUsage, RedundantIndex
+
 
 app = typer.Typer(
     name="modou",
@@ -89,7 +96,7 @@ def snapshot_capture(
     except (pymysql.err.MySQLError, ValueError, OSError) as exc:
         # 采集失败属环境/输入错误，退出码 2；1 只用于「存在差异」
         typer.secho(f"snapshot capture failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
     if report_json is not None:
         from modou.snapshot.summary import snapshot_summary
 
@@ -146,11 +153,11 @@ def pack(
         raise typer.Exit(code=1) from exc
     except LiannuPackError as exc:
         typer.secho(f"pack failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
     except ValueError as exc:
         # 参数取值错误收敛为退出码 2，不抛出 traceback
         typer.secho(f"pack failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     _write_pack_output(result, output)
 
@@ -183,7 +190,7 @@ def pack(
             )
         except OSError as exc:
             typer.secho(f"cannot write warnings report: {exc}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
+            raise typer.Exit(code=EXIT_ERROR) from exc
         typer.echo(f"warnings report -> {report_json}", err=True)
 
 
@@ -196,7 +203,7 @@ def _write_pack_output(result: Any, output: Path | None) -> None:
         output.write_text(result.packed_sql, encoding="utf-8")
     except OSError as exc:
         typer.secho(f"cannot write packed file: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
     discovery = result.discovery
     if discovery is not None:  # 不用 assert：python -O 会剥离断言
         typer.echo(f"packed {len(discovery.items)} file(s) -> {output}", err=True)
@@ -238,7 +245,7 @@ def verify(
         after_snapshot = snapshot_from_json(after.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         typer.secho(f"cannot load snapshot files: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     try:
         outcome = run_verify(
@@ -256,22 +263,19 @@ def verify(
         typer.secho("changeset validation failed:", fg=typer.colors.RED, err=True)
         for error in exc.errors:
             typer.secho(f"  - {error}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     # AI 归因可选：零差异不调用，观点不影响退出码
-    ai_config = ai_config_from_env(dict(os.environ))
-    opinions: list[AiOpinion] = []
-    if ai_config is not None:
-        from modou.ai.lane_verify import attribute_findings
-
-        opinions = attribute_findings(
+    opinions = opinions_if_configured(
+        lambda config: attribute_findings(
             outcome.report_json,
             changeset_dir,
             baseline_snapshot,
-            config=ai_config,
+            config=config,
             default_database=default_database,
             allow_legacy_names=allow_legacy_names,
         )
+    )
 
     if report_json is not None:
         _write_json_report(report_json, attach_ai_opinions(outcome.report_json, opinions))
@@ -324,11 +328,27 @@ def compare(
     try:
         with contextlib.ExitStack() as stack:
             left_side, left_conn = resolve_side(
-                left, "left", databases, allow_prompt=True, host=host, port=port, user=user, password=password
+                left,
+                "left",
+                databases,
+                allow_prompt=True,
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                prompt=_cli_prompt,
             )
             stack.callback(_close, left_conn)
             right_side, right_conn = resolve_side(
-                right, "right", databases, allow_prompt=True, host=host, port=port, user=user, password=password
+                right,
+                "right",
+                databases,
+                allow_prompt=True,
+                host=host,
+                port=port,
+                user=user,
+                password=password,
+                prompt=_cli_prompt,
             )
             stack.callback(_close, right_conn)
             report = compare_states(left_side, right_side, with_data=with_data, databases=databases or None)
@@ -431,9 +451,9 @@ def optimize(
         statements = split_statements(statements_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         typer.secho(f"cannot read statements file: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
-    advisor_config = ai_config_from_env(dict(os.environ))
+    advisor_config = ai_facade.ai_config()
     outcome = run_optimize(
         statements,
         baseline_snapshot,
@@ -490,7 +510,7 @@ def lint(
         lint_config = load_lint_config(config)
     except LintConfigError as exc:
         typer.secho(f"lint config error: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     fix_requested = fix_dry_run or fix
     if fix_requested and liannu_bin is None:
@@ -499,13 +519,13 @@ def lint(
             fg=typer.colors.RED,
             err=True,
         )
-        raise typer.Exit(code=2)
+        raise typer.Exit(code=EXIT_ERROR)
 
     disabled = set(lint_config.disabled) | set(skip_rule)
     for path in paths:
         if not path.exists():
             typer.secho(f"path not found: {path}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2)
+            raise typer.Exit(code=EXIT_ERROR)
     # PARSE.001 是引擎产出的工具命中，不在规则清单中，但同样可跳过
     builtin_known_ids = {rule.rule_id for rule in RULES} | {PARSE_RULE_ID}
     fix_outcome = None
@@ -529,13 +549,13 @@ def lint(
             typer.echo(fix_outcome.diff_text)
     except (OSError, UnicodeDecodeError, ValueError, lint_engine.LiannuLintError) as exc:
         typer.secho(f"lint failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     if fix_outcome is not None:
         typer.echo(lint_external.attach_fix(result, fix_outcome, write_back=fix))
 
     # AI 残留评审可选：未配置时不联网，观点只写入报告且不影响退出码
-    opinions = residual_opinions(result, ai_config_from_env(dict(os.environ)))
+    opinions = opinions_if_configured(lambda config: residual_opinions(result, config))
 
     if report_json is not None:
         from modou.lint import result_to_json
@@ -571,18 +591,18 @@ def patrol_drift(
     elif dsn is not None:
         if not database:
             typer.secho("--database is required with --dsn", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2)
+            raise typer.Exit(code=EXIT_ERROR)
         try:
-            params = resolve_params(dsn, host, port, user, password, allow_prompt=True)
+            params = resolve_params(dsn, host, port, user, password, allow_prompt=True, prompt=_cli_prompt)
             from modou.snapshot.introspect import capture_snapshot
 
             current_snapshot = capture_snapshot(params, list(dict.fromkeys(database)))
         except (pymysql.err.MySQLError, OSError, ValueError) as exc:
             typer.secho(f"live capture failed: {exc}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
+            raise typer.Exit(code=EXIT_ERROR) from exc
     else:
         typer.secho("provide --after snapshot or --dsn for live capture", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2)
+        raise typer.Exit(code=EXIT_ERROR)
 
     from modou.patrol.drift import drift_between_snapshots
     from modou.patrol.report import drift_render, drift_to_json
@@ -612,8 +632,14 @@ def patrol_unused_indexes(
     from modou.patrol.report import unused_render, unused_to_json
     from modou.patrol.unused_indexes import UnusedIndexesReport
 
-    inventories, params, uptime = _patrol_inventories(dsn, database, snapshot, host, port, user, password)
-    usages, redundancies = _judge_inventories(inventories, params, uptime, observe_days)
+    if dsn is not None:
+        usages, redundancies, _params, uptime = _patrol_live_judgments(
+            dsn, database, host, port, user, password, observe_days
+        )
+    elif snapshot is not None:
+        usages, redundancies, uptime = _patrol_offline_redundancies(snapshot)
+    else:
+        _cli_fail("provide --dsn (live) or --snapshot (offline)")
     report = UnusedIndexesReport(
         observe_days=observe_days, uptime_seconds=uptime, usages=usages, redundancies=redundancies
     )
@@ -624,7 +650,7 @@ def patrol_unused_indexes(
 
 def _cli_fail(message: str, cause: Exception | None = None) -> NoReturn:
     typer.secho(message, fg=typer.colors.RED, err=True)
-    raise typer.Exit(code=2) from cause
+    raise typer.Exit(code=EXIT_ERROR) from cause
 
 
 def _load_snapshot(path: Path, label: str) -> Snapshot:
@@ -642,71 +668,42 @@ def _write_json_report(path: Path, payload: dict[str, Any]) -> None:
     typer.echo(f"report -> {path}", err=True)
 
 
-def _patrol_inventories(
-    dsn: str | None,
+def _patrol_live_judgments(
+    dsn: str,
     database: list[str],
-    snapshot: Path | None,
     host: str | None,
     port: int | None,
     user: str | None,
     password: str | None,
-) -> tuple[list[Any], MysqlParams | None, int | None]:
-    from modou.patrol.unused_indexes import PerformanceSchemaDisabledError, collect_from_live
+    observe_days: int,
+) -> tuple[list[IndexUsage], list[RedundantIndex], MysqlParams, int | None]:
+    """活库模式：多库收集走内核 collect_and_judge_many 单源流程。"""
+    from modou.patrol.unused_indexes import PerformanceSchemaDisabledError, collect_and_judge_many
 
-    if dsn is not None:
-        if not database:
-            _cli_fail("--database is required with --dsn")
+    if not database:
+        _cli_fail("--database is required with --dsn")
+    try:
+        params = resolve_params(dsn, host, port, user, password, allow_prompt=True, prompt=_cli_prompt)
+        conn = params.connect()
         try:
-            params = resolve_params(dsn, host, port, user, password, allow_prompt=True)
-            uptime: int | None = None
-            last_uptime: int | None = None
-            inventories = []
-            conn = params.connect()
-            try:
-                for db_name in dict.fromkeys(database):
-                    inventory, uptime = collect_from_live(conn, db_name)
-                    inventories.append(inventory)
-                last_uptime = uptime
-            finally:
-                conn.close()
-        except (pymysql.err.MySQLError, OSError, ValueError, PerformanceSchemaDisabledError) as exc:
-            _cli_fail(f"unused-indexes failed: {exc}", exc)
-        return inventories, params, last_uptime
-    if snapshot is not None:
-        try:
-            snapshot_data = snapshot_from_json(snapshot.read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            _cli_fail(f"cannot load snapshot: {exc}", exc)
-        return list(snapshot_data.databases.values()), None, None
-    _cli_fail("provide --dsn (live) or --snapshot (offline)")
+            usages, redundancies, uptime = collect_and_judge_many(conn, database, observe_days=observe_days)
+        finally:
+            conn.close()
+    except (pymysql.err.MySQLError, OSError, ValueError, PerformanceSchemaDisabledError) as exc:
+        _cli_fail(f"unused-indexes failed: {exc}", exc)
+    return usages, redundancies, params, uptime
 
 
-def _judge_inventories(
-    inventories: list[Any], params: MysqlParams | None, uptime: int | None, observe_days: int
-) -> tuple[list[Any], list[Any]]:
-    from modou.patrol.unused_indexes import (
-        IndexUsage,
-        PerformanceSchemaDisabledError,
-        find_redundant_from_inventory,
-        judge_unused_indexes,
-        read_index_io_counts,
-    )
+def _patrol_offline_redundancies(snapshot: Path) -> tuple[list[IndexUsage], list[RedundantIndex], None]:
+    """离线模式：快照只做冗余索引判定，无 I/O 计数故无未用判定。"""
+    from modou.patrol.unused_indexes import find_redundant_from_inventory
 
-    usages: list[IndexUsage] = []
-    redundancies = []
-    for inventory in inventories:
-        if uptime is not None and params is not None:
-            try:
-                conn = params.connect()
-                try:
-                    counts = read_index_io_counts(conn, inventory.name)
-                finally:
-                    conn.close()
-            except (pymysql.err.MySQLError, PerformanceSchemaDisabledError) as exc:
-                _cli_fail(f"unused-indexes failed: {exc}", exc)
-            usages.extend(judge_unused_indexes(inventory, counts, uptime_seconds=uptime, observe_days=observe_days))
-        redundancies.extend(find_redundant_from_inventory(inventory))
-    return usages, redundancies
+    try:
+        snapshot_data = snapshot_from_json(snapshot.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _cli_fail(f"cannot load snapshot: {exc}", exc)
+    redundancies = [r for inv in snapshot_data.databases.values() for r in find_redundant_from_inventory(inv)]
+    return [], redundancies, None
 
 
 @patrol_app.command("summarize")
@@ -730,7 +727,7 @@ def patrol_summarize(
             return dict(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             typer.secho(f"cannot load {option} report: {exc}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
+            raise typer.Exit(code=EXIT_ERROR) from exc
 
     try:
         report = summarize_reports(
@@ -745,15 +742,10 @@ def patrol_summarize(
         )
     except SummaryInputError as exc:
         typer.secho(f"patrol summarize failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
 
     # AI 叙事可选：digest 是确定性事实，叙事只是观点，不影响退出码
-    ai_config = ai_config_from_env(dict(os.environ))
-    opinions: list[AiOpinion] = []
-    if ai_config is not None:
-        from modou.ai.lane_patrol import narrativize
-
-        opinions = narrativize(report, config=ai_config)
+    opinions = opinions_if_configured(lambda config: narrativize(report, config=config))
 
     if report_json is not None:
         _write_json_report(report_json, attach_ai_opinions(report, opinions))
@@ -783,13 +775,13 @@ def patrol_slowlog(
         report = analyze_slowlog(slowlog_file.read_text(encoding="utf-8", errors="replace"), str(slowlog_file), top=top)
     except OSError as exc:
         typer.secho(f"cannot read slowlog: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
     if liannu_bin is not None:
         try:
             report.workload = analyze_workload(report, liannu_bin=liannu_bin)
         except LiannuWorkloadError as exc:
             typer.secho(f"slowlog workload analysis failed: {exc}", fg=typer.colors.RED, err=True)
-            raise typer.Exit(code=2) from exc
+            raise typer.Exit(code=EXIT_ERROR) from exc
     if report_json is not None:
         _write_json_report(report_json, slowlog_to_json(report))
     typer.echo(slowlog_render(report))
@@ -814,7 +806,12 @@ def mcp() -> None:
             fg=typer.colors.RED,
             err=True,
         )
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+
+def _cli_prompt(message: str) -> str:
+    """交互提示实现：注入内核 params，内核自身不依赖 typer。"""
+    return str(typer.prompt(message, hide_input=True))
 
 
 def _resolve_params(
@@ -826,7 +823,7 @@ def _resolve_params(
 ) -> MysqlParams:
     """归一连接参数并允许交互提示；实现见 modou.params，MCP 共用。"""
     try:
-        return resolve_params(dsn, host, port, user, password, allow_prompt=True)
+        return resolve_params(dsn, host, port, user, password, allow_prompt=True, prompt=_cli_prompt)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -852,7 +849,7 @@ def ui(
     except (ReportLoadError, UiBindError, OSError) as exc:
         # 端口占用/绑定失败属用户可修正的输入错误，退出码 2
         typer.secho(f"ui failed: {exc}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=EXIT_ERROR) from exc
     import threading
 
     actual_port = server.server_address[1]

@@ -302,3 +302,16 @@ class TestEvidenceParity:
         tools = _tool_names()
         for primitive, tool in EVIDENCE_PRIMITIVES.items():
             assert tool in tools, f"evidence primitive {primitive!r} points to unregistered tool {tool!r}"
+
+
+class TestCompareSideErrorTranslation:
+    def test_unexpected_error_becomes_tool_error(self, monkeypatch) -> None:
+        """建连等意外异常必须转译为 cannot resolve <label> 工具错误，不裸抛框架异常。"""
+        from modou.server import _compare_side
+
+        def fake_resolve_side(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("modou.equivalence.resolve_side", fake_resolve_side)
+        with pytest.raises(Exception, match="cannot resolve left"):
+            _compare_side("left", "left", [], host=None, port=None, user=None, password=None)

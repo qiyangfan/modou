@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any
 
+from modou.exitcode import EXIT_OK
 from modou.patrol.drift import CATEGORY_LABELS, DriftReport
 from modou.patrol.slowlog import SlowlogReport
 from modou.patrol.unused_indexes import STATUS_LABELS, UnusedIndexesReport
@@ -66,7 +67,7 @@ def unused_to_json(report: UnusedIndexesReport) -> dict[str, Any]:
     return {
         "report_kind": "patrol_unused_indexes",
         "report_version": REPORT_VERSION,
-        "exit_code": 0,
+        "exit_code": EXIT_OK,
         "uptime_seconds": report.uptime_seconds,
         "observe_days": report.observe_days,
         "usages": [asdict(u) for u in report.usages],
@@ -112,7 +113,7 @@ def unused_render(report: UnusedIndexesReport) -> str:
             )
             lines.append(f"      建议：{r.drop_statement}")
     lines.append("")
-    lines.append("退出码：0（建议性输出不构成验收结论；2=环境或输入错误）")
+    lines.append(f"退出码：{EXIT_OK}（建议性输出不构成验收结论；2=环境或输入错误）")
     return "\n".join(lines)
 
 
@@ -120,7 +121,7 @@ def slowlog_to_json(report: SlowlogReport) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "report_kind": "patrol_slowlog",
         "report_version": REPORT_VERSION,
-        "exit_code": 0,
+        "exit_code": EXIT_OK,
         "source_file": report.source_file,
         "entries_parsed": report.entries_parsed,
         "skipped_lines": report.skipped_lines,
@@ -148,7 +149,7 @@ def slowlog_render(report: SlowlogReport) -> str:
     if report.workload is not None:
         lines.extend(_workload_section_lines(report.workload))
     lines.append("")
-    lines.append("退出码：0（建议性输出不构成验收结论；2=环境或输入错误）")
+    lines.append(f"退出码：{EXIT_OK}（建议性输出不构成验收结论；2=环境或输入错误）")
     return "\n".join(lines)
 
 

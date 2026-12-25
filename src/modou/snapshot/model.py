@@ -14,6 +14,18 @@ FORMAT_VERSION = 2
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
 
+# 采样方式词汇表（快照 JSON 契约值，勿改拼写）：成功采样按主键升序；
+# row_limit_reached 后缀表示被截断；skipped_ 前缀表示未采样并带原因。
+SAMPLE_METHOD_PRIMARY_KEY_ASC = "primary_key_asc"
+SAMPLE_METHOD_ROW_LIMIT_REACHED = "primary_key_asc_row_limit_reached"
+SAMPLE_METHOD_SKIPPED_NO_PRIMARY_KEY = "skipped_no_primary_key"
+
+
+def sample_method_skipped(method: str) -> bool:
+    """该采样方式是否表示「未采样」（skipped_ 前缀）。"""
+    return method.startswith("skipped_")
+
+
 @dataclass
 class TableSample:
     """表的确定性样本与数据规模信息。"""
@@ -22,7 +34,7 @@ class TableSample:
     rows: list[list[Any]] = field(default_factory=list)
     sampled_rows: int = 0
     estimated_rows: int | None = None
-    method: str = "primary_key_asc"  # 采样方式，如 primary_key_asc、skipped_no_primary_key
+    method: str = SAMPLE_METHOD_PRIMARY_KEY_ASC
     note: str = ""
 
 

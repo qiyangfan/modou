@@ -12,6 +12,9 @@ from modou.db import MysqlParams, quote_ident
 from modou.snapshot.compat import unsupported_version_errors
 from modou.snapshot.model import (
     FORMAT_VERSION,
+    SAMPLE_METHOD_PRIMARY_KEY_ASC,
+    SAMPLE_METHOD_ROW_LIMIT_REACHED,
+    SAMPLE_METHOD_SKIPPED_NO_PRIMARY_KEY,
     CheckDef,
     ColumnDef,
     DatabaseInventory,
@@ -169,7 +172,7 @@ def _sample_table(
             rows=[],
             sampled_rows=0,
             estimated_rows=estimated,
-            method="skipped_no_primary_key",
+            method=SAMPLE_METHOD_SKIPPED_NO_PRIMARY_KEY,
             note=str(exc),
         )
     cursor.execute(sql)
@@ -178,7 +181,7 @@ def _sample_table(
     rows = [[json_safe_value(value) for value in row] for row in cursor.fetchall()]
     reached = len(rows) > limit
     rows = rows[:limit]
-    method = "primary_key_asc_row_limit_reached" if reached else "primary_key_asc"
+    method = SAMPLE_METHOD_ROW_LIMIT_REACHED if reached else SAMPLE_METHOD_PRIMARY_KEY_ASC
     return TableSample(
         columns=names,
         rows=rows,

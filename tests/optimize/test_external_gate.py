@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from modou.liannu import LiannuInvocationError
+from modou.liannu_advisory import merge_skipped_rules
 from modou.optimize import pipeline, preflight
 from modou.optimize.candidates import analyze_statement
 from modou.optimize.explain import ExplainPlan
@@ -229,7 +230,7 @@ def test_advisory_findings_merged_with_source(monkeypatch: pytest.MonkeyPatch) -
     )
     external = pipeline._new_external_state("mysql-json-v2")
     external["advisory_by_position"][1] = pipeline._advisory_findings(envelope)
-    pipeline._merge_skipped_rules(external, envelope)
+    merge_skipped_rules(envelope, external["skipped_rules"])
     report, state = _measure(monkeypatch, external=external)
 
     advisory = [f for f in report["findings"] if f.get("source") == "advisory"]
@@ -316,3 +317,14 @@ class TestRewriteCandidatePreflight:
 
         assert kept == [suggestion]
         assert env_failed == {}
+
+
+class TestFindingShape:
+    def test_builtin_findings_carry_source_field(self) -> None:
+        """findings 统一形状：内置命中带 source=builtin，证据级条目带 advisory/plan。"""
+        from modou.optimize.candidates import FINDING_SOURCE_BUILTIN, Finding
+
+        assert FINDING_SOURCE_BUILTIN == "builtin"
+        f = Finding("OR_CONDITION", "msg")
+        assert f.source == "builtin"
+        assert f.level is None

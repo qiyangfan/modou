@@ -202,7 +202,7 @@ class TestVerifyAiAttribution:
         def must_not_call(*args, **_):
             raise AssertionError("AI attribution must not run without BYOK config")
 
-        monkeypatch.setattr("modou.ai.lane_verify.attribute_findings", must_not_call)
+        monkeypatch.setattr("modou.cli.attribute_findings", must_not_call)
         changeset = make_changeset(tmp_path / "cs", {"V01__a.sql": "SELECT 1;"}, ["V01__a.sql"])
         baseline = tmp_path / "b.json"
         baseline.write_text(_valid_snapshot_json(), encoding="utf-8")
@@ -257,7 +257,7 @@ class TestVerifyAiAttribution:
             captured["model"] = config.model
             return [AiOpinion(lane="verify", subject="report", opinion="漏执行疑似运维侧跳过 V03。", model="glm-4.7")]
 
-        monkeypatch.setattr("modou.ai.lane_verify.attribute_findings", fake_attribute)
+        monkeypatch.setattr("modou.cli.attribute_findings", fake_attribute)
 
         # 退出码 1 的场景由集成测试覆盖，这里用桩造确定性结论
         class FakeOutcome:

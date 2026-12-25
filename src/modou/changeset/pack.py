@@ -42,12 +42,24 @@ class ChangesetValidationError(Exception):
         self.errors = errors
 
 
+# 预警种类与级别词汇（报告 JSON 契约值，勿改拼写）；单一事实源在本模块。
+WARNING_KIND_DESTRUCTIVE = "destructive"
+WARNING_KIND_LOCK_RISK = "lock_risk"
+WARNING_KIND_UNPARSEABLE = "unparseable"
+WARNING_KIND_NOTICE = "notice"
+WARNING_KIND_ADVISORY = "advisory"
+
+WARNING_LEVEL_HIGH = "high"
+WARNING_LEVEL_MEDIUM = "medium"
+WARNING_LEVEL_INFO = "info"
+
+
 @dataclass
 class StatementWarning:
     source_file: str
     statement_index: int  # 打包产物内全局序号（1 起，与回放序号一致）
-    kind: str  # destructive / lock_risk / unparseable / notice / advisory（报告契约值，勿改拼写）
-    level: str  # high / medium / info
+    kind: str  # 取值见上方 WARNING_KIND_* 常量
+    level: str  # 取值见上方 WARNING_LEVEL_* 常量
     message: str  # 人读文本（中文）
 
 
@@ -79,6 +91,36 @@ def pack_changeset(
     if discovery.errors:
         raise ChangesetValidationError(discovery.errors)
 
+    chunks, warnings, global_index, contains_dml, external_stats = _merge_files_with_warnings(
+        discovery, target_major=target_major, liannu_bin=liannu_bin
+    )
+    # 跳号/legacy 等非阻塞提示并入预警输出
+    warnings.extend(_discovery_warnings(discovery))
+    if liannu_bin is not None:
+        # 引擎披露以既有 notice 类别并入（加法可见，报告数组结构不变）
+        warnings.append(_external_disclosure_notice(external_stats))
+    packed_sql = (
+        _provenance_header(directory, discovery, warnings, global_index) + f"{PREAMBLE_STATEMENT};\n" + "".join(chunks)
+    )
+    return PackResult(
+        packed_sql=packed_sql,
+        warnings=warnings,
+        discovery=discovery,
+        contains_dml=contains_dml,
+        external_check=dict(external_stats) if liannu_bin is not None else None,
+    )
+
+
+def _merge_files_with_warnings(
+    discovery: DiscoveryResult,
+    *,
+    target_major: str,
+    liannu_bin: str | None,
+) -> tuple[list[str], list[StatementWarning], int, bool, dict[str, Any]]:
+    """逐文件累加打包产物并产出预警；任一文件边界粘连即抛 ChangesetValidationError。
+
+    返回（分文件内容块, 预警, 全局语句序号, 是否含 DML, 外部审核统计）。
+    """
     chunks: list[str] = []
     warnings: list[StatementWarning] = []
     global_index = 0
@@ -132,35 +174,22 @@ def pack_changeset(
             )
         if file_count > 0:
             last_nonempty_item = item
+    return chunks, warnings, global_index, contains_dml, external_stats
 
-    # 跳号/legacy 等非阻塞提示并入预警输出
-    warnings.extend(_discovery_warnings(discovery))
-    if liannu_bin is not None:
-        # 引擎披露以既有 notice 类别并入（加法可见，报告数组结构不变）
-        warnings.append(
-            StatementWarning(
-                source_file="-",
-                statement_index=0,
-                kind="notice",
-                level="info",
-                message=(
-                    f"外部规范审核：engine {external_stats['engine_version']}，"
-                    f"送审 {external_stats['statements_checked']} 条，"
-                    f"命中 {external_stats['advisory_hits']} 条，"
-                    f"跳过 {external_stats['skipped_statements']} 条（存储过程块/不可解析语句）"
-                ),
-            )
-        )
-    packed_sql = (
-        _provenance_header(directory, discovery, warnings, global_index) + f"{PREAMBLE_STATEMENT};\n" + "".join(chunks)
-    )
-    external_check = dict(external_stats) if liannu_bin is not None else None
-    return PackResult(
-        packed_sql=packed_sql,
-        warnings=warnings,
-        discovery=discovery,
-        contains_dml=contains_dml,
-        external_check=external_check,
+
+def _external_disclosure_notice(stats: dict[str, Any]) -> StatementWarning:
+    """外部审核引擎披露 notice：加法可见，报告数组结构不变。"""
+    return StatementWarning(
+        source_file="-",
+        statement_index=0,
+        kind=WARNING_KIND_NOTICE,
+        level=WARNING_LEVEL_INFO,
+        message=(
+            f"外部规范审核：engine {stats['engine_version']}，"
+            f"送审 {stats['statements_checked']} 条，"
+            f"命中 {stats['advisory_hits']} 条，"
+            f"跳过 {stats['skipped_statements']} 条（存储过程块/不可解析语句）"
+        ),
     )
 
 
@@ -221,7 +250,7 @@ def _external_file_advisory(
             StatementWarning(
                 source_file=item.filename,
                 statement_index=start_index + offset,
-                kind="advisory",
+                kind=WARNING_KIND_ADVISORY,
                 level=_EXTERNAL_LEVEL_MAP.get(str(advisory.get("level", "hint")), "info"),
                 message=f"外部规范 {advisory.get('rule', 'UNKNOWN')}：{advisory.get('message', '')}{version_note}",
             )
@@ -236,7 +265,7 @@ def _provenance_header(
 ) -> str:
     """生成产物出处头；变更集目录是事实源，合并文件只是派生物。"""
     destructive = sum(1 for w in warnings if w.kind == "destructive")
-    lock_risk = sum(1 for w in warnings if w.kind == "lock_risk")
+    lock_risk = sum(1 for w in warnings if w.kind == WARNING_KIND_LOCK_RISK)
     unparseable = sum(1 for w in warnings if w.kind == "unparseable")
     advisory = sum(1 for w in warnings if w.kind == "advisory")
     generated_at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -297,8 +326,8 @@ def _analyze_statement(
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="unparseable",
-                level="info",
+                kind=WARNING_KIND_UNPARSEABLE,
+                level=WARNING_LEVEL_INFO,
                 message="语句无法解析，请人工复核其影响（预警不因解析失败阻塞打包）。",
             )
         ], False
@@ -334,8 +363,8 @@ def _dml_statement_warnings(source_file: str, index: int, node: exp.Expr) -> lis
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="destructive",
-                level="high",
+                kind=WARNING_KIND_DESTRUCTIVE,
+                level=WARNING_LEVEL_HIGH,
                 message=f"破坏性语句：{verb} 未带 WHERE 条件，将作用于全表，请确认是否为有意全表操作。",
             )
         ]
@@ -351,8 +380,8 @@ def _ddl_statement_warnings(
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="destructive",
-                level="high",
+                kind=WARNING_KIND_DESTRUCTIVE,
+                level=WARNING_LEVEL_HIGH,
                 message=f"破坏性语句：DROP {kind}，删除后不可恢复，请确认备份与回滚预案。",
             )
         ]
@@ -361,8 +390,8 @@ def _ddl_statement_warnings(
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="destructive",
-                level="high",
+                kind=WARNING_KIND_DESTRUCTIVE,
+                level=WARNING_LEVEL_HIGH,
                 message="破坏性语句：TRUNCATE 清空全表数据且不可回滚，请确认备份与回滚预案。",
             )
         ]
@@ -373,8 +402,8 @@ def _ddl_statement_warnings(
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="lock_risk",
-                level="medium",
+                kind=WARNING_KIND_LOCK_RISK,
+                level=WARNING_LEVEL_MEDIUM,
                 message="ALTER 无法解析出执行算法，按 MySQL 默认行为可能为 COPY 全表重建，请人工确认。",
             )
         ]
@@ -394,8 +423,8 @@ def _analyze_alter(source_file: str, index: int, node: exp.Alter, target_major: 
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="lock_risk",
-                level="medium",
+                kind=WARNING_KIND_LOCK_RISK,
+                level=WARNING_LEVEL_MEDIUM,
                 message=f"ALTER {table_name}：{note}",
             )
         )
@@ -405,8 +434,8 @@ def _analyze_alter(source_file: str, index: int, node: exp.Alter, target_major: 
             StatementWarning(
                 source_file=source_file,
                 statement_index=index,
-                kind="lock_risk",
-                level="high",
+                kind=WARNING_KIND_LOCK_RISK,
+                level=WARNING_LEVEL_HIGH,
                 message=(
                     f"ALTER {table_name}：表级选项变更（ENGINE/字符集等）触发 COPY 全表重建并阻塞写入，"
                     "大表务必用 pt-osc/gh-ost 或低峰窗口执行。"
@@ -451,8 +480,8 @@ def _discovery_warnings(discovery: DiscoveryResult) -> list[StatementWarning]:
                 # 相邻文件信息已由跳号消息文本自带
                 source_file="-",
                 statement_index=0,
-                kind="notice",
-                level="info",
+                kind=WARNING_KIND_NOTICE,
+                level=WARNING_LEVEL_INFO,
                 message=text,
             )
         )

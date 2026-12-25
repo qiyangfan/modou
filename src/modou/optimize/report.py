@@ -7,13 +7,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from modou.exitcode import EXIT_ERROR as EXIT_ERROR
+from modou.exitcode import EXIT_OK as EXIT_OK
 from modou.report.jsonutil import dumps, one_line
 
 REPORT_VERSION = 1
 REPORT_KIND = "optimize"
-
-EXIT_OK = 0
-EXIT_ERROR = 2
 
 STATUS_MEASURED = "measured"
 STATUS_UNVERIFIED = "unverified"
@@ -88,7 +87,7 @@ def render_text(report: dict[str, Any]) -> str:
 
 
 def _finding_prefix(finding: dict[str, Any]) -> str:
-    """发现条目的来源前缀：审核/计划证据级条目显式标注来源。"""
+    """发现条目的来源前缀：证据级条目显式标注来源，内置命中不加前缀。"""
     source = finding.get("source")
     if source == "advisory":
         return f"[发现·审核·{finding.get('level', 'hint')}]"

@@ -26,6 +26,7 @@ def _write_report(tmp_path: Path, name: str, payload: dict) -> Path:
 
 
 VERIFY_OK = {
+    "report_kind": "verify",
     "report_version": 1,
     "exit_code": 0,
     "summary": {"missing_execution": 0, "wrong_execution": 0, "historical_drift": 0},
@@ -49,6 +50,12 @@ class TestLoadReport:
         report = load_report(_write_report(tmp_path, "verify.json", VERIFY_OK))
         assert report.kind == "verify"
         assert report.version == 1
+
+    def test_verify_without_report_kind_rejected(self, tmp_path) -> None:
+        """缺 report_kind 的报告不再按形状猜测，直接拒绝。"""
+        legacy = {k: v for k, v in VERIFY_OK.items() if k != "report_kind"}
+        with pytest.raises(ReportLoadError, match="unknown report kind"):
+            load_report(_write_report(tmp_path, "legacy.json", legacy))
 
     def test_explicit_kinds(self, tmp_path) -> None:
         for name, payload in (

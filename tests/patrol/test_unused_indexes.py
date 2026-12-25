@@ -183,3 +183,26 @@ class TestReadUptime:
 
         with pytest.raises(ValueError, match="uptime"):
             read_uptime(_FakeConn([]))
+
+
+class TestCollectAndJudge:
+    def test_collect_and_judge_single_pass(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """单源流程：一次连接完成内省+计数+判定+冗余（CLI/MCP 共用路径）。"""
+        from modou.patrol import unused_indexes as ui
+
+        inv = DatabaseInventory(name="shop", charset="utf8mb4", collation="")
+        monkeypatch.setattr(ui, "collect_from_live", lambda conn, db: (inv, SEVEN_DAYS))
+        monkeypatch.setattr(ui, "read_index_io_counts", lambda conn, db: {("orders", "idx_a"): 0})
+
+        def _fake_judge(inventory, counts, *, uptime_seconds, observe_days):
+            assert inventory is inv and uptime_seconds == SEVEN_DAYS and observe_days == 7
+            usage = ui.IndexUsage(
+                database="shop", table="orders", index_name="idx_a", columns=["a"], status=ui.STATUS_CONFIRMED_UNUSED
+            )
+            return [usage]
+
+        monkeypatch.setattr(ui, "judge_unused_indexes", _fake_judge)
+        usages, redundancies, uptime = ui.collect_and_judge(object(), "shop", observe_days=7)
+        assert uptime == SEVEN_DAYS
+        assert len(usages) == 1 and usages[0].status == ui.STATUS_CONFIRMED_UNUSED
+        assert redundancies == []

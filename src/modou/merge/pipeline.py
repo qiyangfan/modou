@@ -7,7 +7,6 @@ P0 = --previous 种子库（快照或 SQL 目录）；P1 = P0 + 变更集（目�
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,8 +23,9 @@ from modou.equivalence import CompareReport, SideState, compare_states, live_row
 from modou.merge.report import EXIT_ERROR, EXIT_GATE_FAILED, EXIT_OK, MergeReport, merge_to_json, render_merge_text
 from modou.merge.synthesize import SynthesisResult, assemble_artifact, synthesize
 from modou.replay import env as replay_env
-from modou.replay.container import ContainerRuntimeError, ShadowMySQL
+from modou.replay.container import ShadowMySQL
 from modou.replay.replay import ReplayError, ReplayResult, replay_statements
+from modou.replay.shadow_runner import run_with_two_shadows
 from modou.replay.splitter import split_statements
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_database_inventory, read_meta
@@ -45,11 +45,16 @@ class MergeInputError(Exception):
         self.errors = errors
 
 
+# 上一状态种子类型（报告 JSON 契约值，勿改拼写）
+PREVIOUS_KIND_SNAPSHOT = "snapshot"
+PREVIOUS_KIND_SQL_DIR = "sql_dir"
+
+
 @dataclass(frozen=True)
 class PreviousSpec:
     """上一状态种子：结构快照或按文件名字节序回放的 SQL 目录。"""
 
-    kind: str  # snapshot / sql_dir
+    kind: str  # 取值 PREVIOUS_KIND_* 常量（报告契约值，勿改拼写）
     display: str
     fingerprint: str
     snapshot: Snapshot | None = None
@@ -92,26 +97,22 @@ def run_merge(
     except MergeInputError as exc:
         return _error_outcome(output_path, list(exc.errors))
 
-    started: list[ShadowMySQL] = []
     try:
-        shadow_a = _start_shadow(spec, image, container_cli)
-        started.append(shadow_a)
-        shadow_b = _start_shadow(spec, image, container_cli)
-        started.append(shadow_b)
-        return _merge_on_shadows(
-            shadow_a, shadow_b, spec, pack, changeset_dir, output_path, default_database=default_database
-        )
+
+        def start() -> ShadowMySQL:
+            return _start_shadow(spec, image, container_cli)
+
+        def body(shadow_a: ShadowMySQL, shadow_b: ShadowMySQL) -> MergeOutcome:
+            return _merge_on_shadows(
+                shadow_a, shadow_b, spec, pack, changeset_dir, output_path, default_database=default_database
+            )
+
+        return run_with_two_shadows(start, body, keep_container=keep_container)
     except MergeInputError as exc:
         return _error_outcome(output_path, list(exc.errors))
     except (pymysql.err.MySQLError, OSError, ValueError, RuntimeError) as exc:
         # 影子库阶段的运行异常收敛为退出码 2；编程错误不捕获
         return _error_outcome(output_path, [f"shadow operation failed: {exc}"])
-    finally:
-        if not keep_container:
-            for shadow in started:
-                with contextlib.suppress(ContainerRuntimeError):
-                    # 清理失败不能覆盖已产出的结论；残留容器可用 podman/docker ps 查找
-                    shadow.close()
 
 
 def _merge_on_shadows(
@@ -267,7 +268,7 @@ def _resolve_previous(path: Path) -> PreviousSpec:
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
             raise MergeInputError([f"cannot load previous snapshot {path}: {exc}"]) from exc
         return PreviousSpec(
-            kind="snapshot", display=str(path), fingerprint=_sha16(text.encode("utf-8")), snapshot=snapshot
+            kind=PREVIOUS_KIND_SNAPSHOT, display=str(path), fingerprint=_sha16(text.encode("utf-8")), snapshot=snapshot
         )
     if path.is_dir():
         files = sorted(p for p in path.glob("*.sql") if p.is_file())
@@ -284,7 +285,7 @@ def _resolve_previous(path: Path) -> PreviousSpec:
             digest.update(b"\0")
             loaded.append((file_path.name, content))
         return PreviousSpec(
-            kind="sql_dir", display=str(path), fingerprint=_sha16(digest.digest()), sql_files=tuple(loaded)
+            kind=PREVIOUS_KIND_SQL_DIR, display=str(path), fingerprint=_sha16(digest.digest()), sql_files=tuple(loaded)
         )
     raise MergeInputError([f"previous state not found (snapshot JSON or SQL directory expected): {path}"])
 

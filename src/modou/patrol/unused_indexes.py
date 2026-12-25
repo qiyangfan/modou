@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import pymysql.connections
@@ -222,6 +223,40 @@ def collect_from_live(conn: pymysql.connections.Connection, db_name: str) -> tup
     inventory = read_database_inventory(conn, db_name)
     uptime = read_uptime(conn)
     return inventory, uptime
+
+
+def collect_and_judge_many(
+    conn: pymysql.connections.Connection,
+    databases: Iterable[str],
+    *,
+    observe_days: int,
+) -> tuple[list[IndexUsage], list[RedundantIndex], int | None]:
+    """多库按序收集并判定；uptime 取最后一个库的值（与既有逐库覆盖语义一致）。
+
+    CLI 与 MCP 活库模式的共用循环——两表面此前各写一遍 for 循环，被 jscpd 抓为克隆。
+    """
+    usages: list[IndexUsage] = []
+    redundancies: list[RedundantIndex] = []
+    uptime: int | None = None
+    for db_name in dict.fromkeys(databases):
+        db_usages, db_redundancies, uptime = collect_and_judge(conn, db_name, observe_days=observe_days)
+        usages.extend(db_usages)
+        redundancies.extend(db_redundancies)
+    return usages, redundancies, uptime
+
+
+def collect_and_judge(
+    conn: pymysql.connections.Connection,
+    db_name: str,
+    *,
+    observe_days: int = DEFAULT_OBSERVE_DAYS,
+) -> tuple[list[IndexUsage], list[RedundantIndex], int]:
+    """单库活库完整流程：内省 + I/O 计数 + 分层判定 + 冗余索引（单源，CLI/MCP 共用）。"""
+    inventory, uptime = collect_from_live(conn, db_name)
+    counts = read_index_io_counts(conn, db_name)
+    usages = judge_unused_indexes(inventory, counts, uptime_seconds=uptime, observe_days=observe_days)
+    redundancies = find_redundant_from_inventory(inventory)
+    return usages, redundancies, uptime
 
 
 def _drop_statement(db_name: str, table_name: str, index_name: str) -> str:

@@ -11,13 +11,14 @@ from typing import Any
 from modou.changeset.pack import StatementWarning
 from modou.diff.threeway import KIND_DRIFT, KIND_MISSING, KIND_WRONG, ObjectConclusion
 from modou.diff.twoway import OBJECT_TYPE_LABELS
+from modou.exitcode import EXIT_ERROR as EXIT_ERROR
+from modou.exitcode import EXIT_FINDINGS as EXIT_FINDINGS
+from modou.exitcode import EXIT_OK as EXIT_OK
 from modou.textutil import one_line as _one_line
 
 REPORT_VERSION = 1
 
-EXIT_OK = 0
-EXIT_DIFF = 1
-EXIT_ERROR = 2
+EXIT_DIFF = EXIT_FINDINGS
 
 KIND_LABELS: dict[str, str] = {
     KIND_MISSING: "漏执行",
@@ -42,6 +43,7 @@ class VerifyReport:
 def report_to_json(report: VerifyReport) -> dict[str, Any]:
     return {
         "report_version": REPORT_VERSION,
+        "report_kind": "verify",
         "generated_at": report.generated_at,
         "exit_code": report.exit_code,
         "summary": {
