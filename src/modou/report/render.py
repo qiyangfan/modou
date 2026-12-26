@@ -14,9 +14,8 @@ from modou.diff.twoway import OBJECT_TYPE_LABELS
 from modou.exitcode import EXIT_ERROR as EXIT_ERROR
 from modou.exitcode import EXIT_FINDINGS as EXIT_FINDINGS
 from modou.exitcode import EXIT_OK as EXIT_OK
+from modou.reportcommon import REPORT_VERSION, exit_code_footer, report_header
 from modou.textutil import one_line as _one_line
-
-REPORT_VERSION = 1
 
 EXIT_DIFF = EXIT_FINDINGS
 
@@ -90,7 +89,7 @@ def report_to_json(report: VerifyReport) -> dict[str, Any]:
 
 def render_text(report: VerifyReport) -> str:
     """生成中文人读报告，按库分组列出结论与差异。"""
-    lines: list[str] = ["墨斗验收报告", "＝" * 40]
+    lines = report_header("墨斗验收报告")
 
     lines.extend(f"环境/输入错误：{error}" for error in report.env_errors)
     if report.replay_error is not None:
@@ -112,7 +111,7 @@ def render_text(report: VerifyReport) -> str:
         lines.append("全部一致：期望态与实际态逐对象逐维度相等。")
 
     lines.append("")
-    lines.append(f"退出码：{report.exit_code}（0=全部一致，1=存在差异，2=环境或输入错误）")
+    lines.append(exit_code_footer(report.exit_code, "0=全部一致，1=存在差异，2=环境或输入错误"))
     return "\n".join(lines)
 
 

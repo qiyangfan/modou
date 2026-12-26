@@ -22,7 +22,8 @@ from modou.replay.splitter import split_statements
 from modou.report.opinions import AiOpinion
 from modou.server.surface_map import EVIDENCE_PRIMITIVES, EXCLUDED_COMMANDS, cli_command_map
 from modou.snapshot.capture import capture_to_file
-from modou.snapshot.model import Snapshot, snapshot_from_json
+from modou.snapshot.loader import load_snapshot_file
+from modou.snapshot.model import Snapshot
 from modou.verify import VerifyInputError, VerifyOutcome, run_verify
 
 
@@ -134,9 +135,9 @@ def _register_verify(mcp: FastMCP, command_help: dict[str, str]) -> None:
     ) -> dict[str, Any]:
         """Replay the changeset on a local shadow MySQL and three-way diff baseline/expected/actual."""
         try:
-            baseline_snapshot = snapshot_from_json(Path(baseline).read_text(encoding="utf-8"))
-            after_snapshot = snapshot_from_json(Path(after).read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            baseline_snapshot = load_snapshot_file(Path(baseline), "baseline")
+            after_snapshot = load_snapshot_file(Path(after), "after")
+        except ValueError as exc:
             raise ToolError(f"cannot load snapshot files: {exc}") from exc
         try:
             outcome = run_verify(
@@ -342,9 +343,9 @@ def _register_optimize(mcp: FastMCP, command_help: dict[str, str]) -> None:
     ) -> dict[str, Any]:
         """Analyze slow SQL, propose index/rewrite candidates and verify them on a local shadow MySQL."""
         try:
-            baseline_snapshot = snapshot_from_json(Path(baseline).read_text(encoding="utf-8"))
+            baseline_snapshot = load_snapshot_file(Path(baseline), "baseline")
             statements = split_statements(Path(statements_file).read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
             raise ToolError(f"cannot load inputs: {exc}") from exc
         outcome = run_optimize(
             statements,
@@ -444,13 +445,13 @@ def _register_patrol_drift(mcp: FastMCP, command_help: dict[str, str]) -> None:
         from modou.snapshot.introspect import capture_snapshot
 
         try:
-            baseline_snapshot = snapshot_from_json(Path(baseline).read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            baseline_snapshot = load_snapshot_file(Path(baseline), "baseline")
+        except ValueError as exc:
             raise ToolError(f"cannot load baseline snapshot: {exc}") from exc
         if after is not None:
             try:
-                current_snapshot = snapshot_from_json(Path(after).read_text(encoding="utf-8"))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+                current_snapshot = load_snapshot_file(Path(after), "current")
+            except ValueError as exc:
                 raise ToolError(f"cannot load current snapshot: {exc}") from exc
         elif dsn is not None:
             if not database:
@@ -538,15 +539,13 @@ def _live_usages(
 
 
 def _snapshot_redundancies(snapshot: str) -> list[Any]:
-    from modou.patrol.unused_indexes import find_redundant_from_inventory
+    from modou.patrol.unused_indexes import find_redundancies_from_snapshot
 
     try:
-        snapshot_data = snapshot_from_json(Path(snapshot).read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        snapshot_data = load_snapshot_file(Path(snapshot), "snapshot")
+    except ValueError as exc:
         raise ToolError(f"cannot load snapshot: {exc}") from exc
-    redundancies: list[Any] = []
-    for inventory in snapshot_data.databases.values():
-        redundancies.extend(find_redundant_from_inventory(inventory))
+    redundancies: list[Any] = find_redundancies_from_snapshot(snapshot_data)
     return redundancies
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import sqlglot.expressions as exp
 
@@ -222,6 +222,18 @@ def _in_null_message(node: exp.In) -> str:
 
 # ── 规则清单（26 条，顺序即输出顺序）────────────────────────────────────────
 
+
+def _single_message(tree: exp.Expr, message: str, predicate: Callable[[exp.Expr], bool]) -> list[str]:
+    """整树级规则：整棵解析树至多产出一条命中（与逐节点遍历的规则相区分）。"""
+    return [message] if predicate(tree) else []
+
+
+def _table_index_count_messages(tree: exp.Expr, th: Thresholds) -> list[str]:
+    create = tree if isinstance(tree, exp.Create) and tree.kind == "TABLE" else None
+    count = _secondary_index_count(create) if create is not None else 0
+    return [f"二级索引 {count} 个，超过阈值 {th.index_count}"] if count > th.index_count else []
+
+
 RULES: list[Rule] = [
     Rule(
         "ARG.001",
@@ -285,11 +297,13 @@ RULES: list[Rule] = [
         LEVEL_WARNING,
         "SELECT 无 WHERE",
         "全表扫描确认是否必要；大表请加分页或过滤条件",
-        lambda tree, th: [
-            "SELECT 语句无 WHERE 条件，将全表扫描"
-            for node in [tree]
-            if isinstance(node, exp.Select) and node.args.get("from_") is not None and node.args.get("where") is None
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "SELECT 语句无 WHERE 条件，将全表扫描",
+            lambda node: (
+                isinstance(node, exp.Select) and node.args.get("from_") is not None and node.args.get("where") is None
+            ),
+        ),
     ),
     Rule(
         "CLA.002",
@@ -317,33 +331,33 @@ RULES: list[Rule] = [
         LEVEL_ERROR,
         "UPDATE 无 WHERE",
         "全表更新；确认非误写，必要时先在影子库验证影响面",
-        lambda tree, th: [
-            "UPDATE 语句无 WHERE 条件，将更新全表"
-            for node in [tree]
-            if isinstance(node, exp.Update) and node.args.get("where") is None
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "UPDATE 语句无 WHERE 条件，将更新全表",
+            lambda node: isinstance(node, exp.Update) and node.args.get("where") is None,
+        ),
     ),
     Rule(
         "COL.001",
         LEVEL_WARNING,
         "SELECT *",
         "表结构变更时行为漂移；显式列出所需列",
-        lambda tree, th: [
-            "SELECT * 随表结构变更漂移，且无法利用覆盖索引"
-            for select in [tree]
-            if isinstance(select, exp.Select) and select.find(exp.Star) is not None
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "SELECT * 随表结构变更漂移，且无法利用覆盖索引",
+            lambda select: isinstance(select, exp.Select) and select.find(exp.Star) is not None,
+        ),
     ),
     Rule(
         "COL.002",
         LEVEL_WARNING,
         "INSERT 未指定列名",
         "表结构变更（加列/调序）时语义漂移；显式列名",
-        lambda tree, th: [
-            "INSERT 未显式指定列名"
-            for node in [tree]
-            if isinstance(node, exp.Insert) and isinstance(node.this, exp.Table)
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "INSERT 未显式指定列名",
+            lambda node: isinstance(node, exp.Insert) and isinstance(node.this, exp.Table),
+        ),
     ),
     Rule(
         "COL.005",
@@ -369,16 +383,18 @@ RULES: list[Rule] = [
         LEVEL_INFO,
         "疑似多余 DISTINCT",
         "若选择列含主键/唯一键，DISTINCT 无效果，徒增去重开销",
-        lambda tree, th: [
-            "DISTINCT 与主键形态列并存或作用于 *，疑似多余"
-            for select in [tree]
-            if isinstance(select, exp.Select)
-            and select.args.get("distinct")
-            and (
-                select.find(exp.Star) is not None
-                or any(isinstance(e, exp.Column) and e.name.lower() == "id" for e in select.expressions)
-            )
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "DISTINCT 与主键形态列并存或作用于 *，疑似多余",
+            lambda select: (
+                isinstance(select, exp.Select)
+                and bool(select.args.get("distinct"))
+                and (
+                    select.find(exp.Star) is not None
+                    or any(isinstance(e, exp.Column) and e.name.lower() == "id" for e in select.expressions)
+                )
+            ),
+        ),
     ),
     Rule(
         "FUN.001",
@@ -403,88 +419,73 @@ RULES: list[Rule] = [
         LEVEL_WARNING,
         "逗号 JOIN 与 ANSI JOIN 混用",
         "易引入笛卡尔积；统一 ANSI JOIN 写法",
-        lambda tree, th: [
-            "逗号 JOIN 与 ANSI JOIN 混用"
-            for select in [tree]
-            if isinstance(select, exp.Select)
-            and sum(1 for j in select.args.get("joins", []) or [] if j.args.get("on") is None) > 0
-            and sum(1 for j in select.args.get("joins", []) or [] if j.args.get("on") is not None) > 0
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "逗号 JOIN 与 ANSI JOIN 混用",
+            lambda select: (
+                isinstance(select, exp.Select)
+                and sum(1 for j in select.args.get("joins", []) or [] if j.args.get("on") is None) > 0
+                and sum(1 for j in select.args.get("joins", []) or [] if j.args.get("on") is not None) > 0
+            ),
+        ),
     ),
     Rule(
         "KEY.002",
         LEVEL_ERROR,
         "表无主键/唯一键",
         "无主键表阻塞 gh-ost/pt-osc 在线变更，副本回放也慢",
-        lambda tree, th: [
-            "表没有主键也没有唯一键，无法安全在线变更"
-            for tree_create in [tree]
-            if isinstance(tree_create, exp.Create)
-            and tree_create.kind == "TABLE"
-            and not _has_pk_or_unique(tree_create)
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "表没有主键也没有唯一键，无法安全在线变更",
+            lambda create: isinstance(create, exp.Create) and create.kind == "TABLE" and not _has_pk_or_unique(create),
+        ),
     ),
     Rule(
         "KEY.005",
         LEVEL_WARNING,
         "单表索引数过多",
         "每加一个索引都放大写开销；合并或删除低价值索引",
-        lambda tree, th: [
-            f"二级索引 {count} 个，超过阈值 {th.index_count}"
-            for create in [tree]
-            if isinstance(create, exp.Create) and create.kind == "TABLE"
-            for count in [_secondary_index_count(create)]
-            if count > th.index_count
-        ],
+        _table_index_count_messages,
     ),
     Rule(
         "KEY.007",
         LEVEL_WARNING,
         "主键应为整型",
         "非整型主键（如 VARCHAR）聚簇存储代价高、二级索引膨胀",
-        lambda tree, th: [
-            f"主键列 {coldef.name} 类型 {dtype} 非整型"
-            for create in [tree]
-            if isinstance(create, exp.Create) and create.kind == "TABLE"
-            for coldef in _pk_column_defs(create)
-            for dtype in [_dtype_name(coldef)]
-            if dtype and dtype not in _INT_DTYPE_NAMES
-        ],
+        lambda tree, th: _pk_type_messages(tree),
     ),
     Rule(
         "LCK.002",
         LEVEL_WARNING,
         "INSERT ON DUPLICATE KEY UPDATE",
         "自增暴涨、主从不一致风险；评估改用 INSERT IGNORE 或先查后写",
-        lambda tree, th: [
-            "INSERT ON DUPLICATE KEY UPDATE：自增消耗与主从一致性风险"
-            for node in [tree]
-            if isinstance(node, exp.Insert) and node.args.get("conflict") is not None
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "INSERT ON DUPLICATE KEY UPDATE：自增消耗与主从一致性风险",
+            lambda node: isinstance(node, exp.Insert) and node.args.get("conflict") is not None,
+        ),
     ),
     Rule(
         "RES.002",
         LEVEL_WARNING,
         "LIMIT 无 ORDER BY",
         "结果集不确定，分页可能重复/丢行；补确定性排序",
-        lambda tree, th: [
-            "LIMIT 未配合 ORDER BY，结果集不确定"
-            for select in [tree]
-            if isinstance(select, exp.Select)
-            and select.args.get("limit") is not None
-            and select.args.get("order") is None
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "LIMIT 未配合 ORDER BY，结果集不确定",
+            lambda select: (
+                isinstance(select, exp.Select)
+                and select.args.get("limit") is not None
+                and select.args.get("order") is None
+            ),
+        ),
     ),
     Rule(
         "RES.003",
         LEVEL_ERROR,
         "UPDATE/DELETE 带 LIMIT",
         "主从执行序不一致风险；用确定范围（主键列表）替代",
-        lambda tree, th: [
-            f"{type(tree).__name__} 带 LIMIT 子句，主从可能不一致"
-            for node in [tree]
-            if isinstance(node, (exp.Update, exp.Delete)) and node.args.get("limit") is not None
-        ],
+        lambda tree, th: _dml_limit_message(tree),
     ),
     Rule(
         "SEC.002",
@@ -513,17 +514,34 @@ RULES: list[Rule] = [
         LEVEL_INFO,
         "UNION 应为 UNION ALL",
         "无需去重时 UNION 的隐式去重开销大；确认后改 UNION ALL",
-        lambda tree, th: [
-            "UNION 触发去重排序；无重复可能时改 UNION ALL"
-            for node in [tree]
-            if isinstance(node, exp.Union) and node.args.get("distinct")
-        ],
+        lambda tree, th: _single_message(
+            tree,
+            "UNION 触发去重排序；无重复可能时改 UNION ALL",
+            lambda node: isinstance(node, exp.Union) and bool(node.args.get("distinct")),
+        ),
     ),
 ]
 
 
 def _iter_in(tree: exp.Expr) -> Iterator[exp.In]:
     return tree.find_all(exp.In)
+
+
+def _pk_type_messages(tree: exp.Expr) -> list[str]:
+    if not (isinstance(tree, exp.Create) and tree.kind == "TABLE"):
+        return []
+    return [
+        f"主键列 {coldef.name} 类型 {dtype} 非整型"
+        for coldef in _pk_column_defs(tree)
+        for dtype in [_dtype_name(coldef)]
+        if dtype and dtype not in _INT_DTYPE_NAMES
+    ]
+
+
+def _dml_limit_message(tree: exp.Expr) -> list[str]:
+    if isinstance(tree, (exp.Update, exp.Delete)) and tree.args.get("limit") is not None:
+        return [f"{type(tree).__name__} 带 LIMIT 子句，主从可能不一致"]
+    return []
 
 
 def _offset_value(tree: exp.Expr) -> int | None:

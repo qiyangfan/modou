@@ -12,6 +12,7 @@ import {
   card,
   detailCard,
   el,
+  renderGroupedByDatabase,
 } from "./shared";
 
 interface RedundantRow {
@@ -43,12 +44,7 @@ export function renderPatrolDrift(
       ),
     );
   }
-  for (const [db, conclusions] of Object.entries(data.databases ?? {})) {
-    root.appendChild(el("h2", undefined, `库 ${db}`));
-    for (const conclusion of conclusions ?? []) {
-      root.appendChild(driftCard(conclusion));
-    }
-  }
+  renderGroupedByDatabase(root, data.databases, { renderOne: driftCard });
 }
 
 function driftCard(conclusion: PatrolDriftConclusion): HTMLElement {

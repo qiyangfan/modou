@@ -14,8 +14,7 @@ from modou.patrol.unused_indexes import (
     STATUS_INSUFFICIENT_DATA,
     STATUS_LOW_USE,
 )
-
-REPORT_VERSION = 1
+from modou.reportcommon import REPORT_VERSION
 
 _KIND_BY_SIGNAL = {
     "drift": "patrol_drift",

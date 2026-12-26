@@ -21,7 +21,8 @@ from modou.liannu_advisory import (
     advisory_findings,
     merge_skipped_rules,
 )
-from modou.replay.splitter import split_statements, unwrap_version_conditional
+from modou.replay.parsing import parse_mysql
+from modou.replay.splitter import split_statements
 
 LEVEL_ERROR = "error"
 LEVEL_WARNING = "warning"
@@ -111,7 +112,7 @@ def lint_paths(
     resolved = thresholds or Thresholds()
     disabled_rules = disabled or set()
     result = LintResult()
-    for path in _collect_sql_files(paths):
+    for path in _scan_sql_files(paths):
         text = path.read_text(encoding="utf-8")
         result.files.append(str(path))
         hits, residuals = _lint_file(text, str(path), rules, resolved, disabled_rules)
@@ -232,10 +233,8 @@ def _judge_statement(
     disabled_rules: set[str],
 ) -> tuple[list[tuple[Rule, str]], bool, str | None]:
     """判定单条语句，返回命中、解析状态和解析错误首行；版本条件包装语句解包后审核（M-008）。"""
-    unwrapped, version_gate = unwrap_version_conditional(statement)
-    parse_text = unwrapped if version_gate is not None else statement
     try:
-        tree = sqlglot.parse_one(parse_text, read="mysql", error_level=sqlglot.ErrorLevel.RAISE)
+        tree = parse_mysql(statement, strict=True)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError) as exc:
         # 空消息没有首行，返回空字符串。
         return [], False, (str(exc).splitlines() or [""])[0]
@@ -275,7 +274,7 @@ def _hits_from_findings(findings: list[tuple[Rule, str]], filename: str, line: i
     ]
 
 
-def _collect_sql_files(paths: list[Path]) -> list[Path]:
+def _scan_sql_files(paths: list[Path]) -> list[Path]:
     """收集文件和目录中的 .sql 文件，并按解析后的绝对路径去重。"""
     files: list[Path] = []
     seen: set[Path] = set()
@@ -318,63 +317,3 @@ def _statement_start_lines(text: str, statements: list[str]) -> list[int]:
         positions.append(line_of(norm_positions[found]))
         cursor = found + len(needle)
     return positions
-
-
-def render_text(result: LintResult) -> str:
-    """生成中文人读报告，逐条列出命中与建议。"""
-    lines: list[str] = ["墨斗审核报告", "＝" * 40]
-    if result.engine_version:
-        lines.append(f"外部审核源：engine {result.engine_version}")
-        if result.external_skipped_rules:
-            lines.append(f"  规则跳过（依赖缺位）：{'、'.join(result.external_skipped_rules)}")
-    if not result.hits:
-        lines.append("无命中：输入未触发任何已启用规则。")
-    level_labels = {LEVEL_ERROR: "错误", LEVEL_WARNING: "警告", LEVEL_INFO: "提示"}
-    for hit in result.hits:
-        lines.append(f"  [{level_labels.get(hit.level, hit.level)}] {hit.rule_id} {hit.file}:{hit.line}")
-        lines.append(f"      {hit.message}")
-        lines.append(f"      建议：{hit.suggestion}")
-    lines.append("")
-    by_level = {
-        level: sum(1 for h in result.hits if h.level == level) for level in (LEVEL_ERROR, LEVEL_WARNING, LEVEL_INFO)
-    }
-    lines.append(
-        f"汇总：命中 {len(result.hits)} 条（错误 {by_level[LEVEL_ERROR]} · "
-        f"警告 {by_level[LEVEL_WARNING]} · 提示 {by_level[LEVEL_INFO]}）"
-    )
-    lines.append(f"退出码：{result.exit_code}（0=无命中，1=存在命中，2=环境或输入错误）")
-    return "\n".join(lines)
-
-
-def result_to_json(result: LintResult) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "report_kind": "lint",
-        "report_version": 1,
-        "exit_code": result.exit_code,
-        "summary": {
-            "hits": len(result.hits),
-            "error": sum(1 for h in result.hits if h.level == LEVEL_ERROR),
-            "warning": sum(1 for h in result.hits if h.level == LEVEL_WARNING),
-            "info": sum(1 for h in result.hits if h.level == LEVEL_INFO),
-            "files": len(result.files),
-        },
-        "hits": [
-            {
-                "rule_id": h.rule_id,
-                "level": h.level,
-                "file": h.file,
-                "line": h.line,
-                "message": h.message,
-                "suggestion": h.suggestion,
-            }
-            for h in result.hits
-        ],
-    }
-    if result.engine_version is not None:
-        payload["external"] = {
-            "engine_version": result.engine_version,
-            "skipped_rules": list(result.external_skipped_rules),
-        }
-    if result.fix is not None:
-        payload["fix"] = result.fix
-    return payload

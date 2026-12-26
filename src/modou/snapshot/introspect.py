@@ -56,7 +56,7 @@ def read_meta(conn: pymysql.connections.Connection) -> SnapshotMeta:
     )
 
 
-def normalize_ddl(ddl: str) -> str:
+def strip_definer(ddl: str) -> str:
     """归一化对象 DDL：剥离 DEFINER 子句。"""
     return _DEFINER_PATTERN.sub("", ddl.strip())
 
@@ -111,46 +111,63 @@ def read_database_inventory(
                     cursor, db_name, table_def, limit=sample_rows, estimated_rows=estimated_by_table.get(table_def.name)
                 )
 
-        cursor.execute(
+        _read_named_objects(
+            cursor,
+            db_name,
+            inventory.views,
             "SELECT table_name FROM information_schema.VIEWS WHERE table_schema = %s ORDER BY table_name",
-            (db_name,),
+            "VIEW",
         )
-        for (view_name,) in cursor.fetchall():
-            inventory.views[str(view_name)] = ObjectDef(
-                name=str(view_name), ddl=normalize_ddl(_show_create(cursor, "VIEW", db_name, str(view_name)))
-            )
-
-        cursor.execute(
-            "SELECT routine_name, routine_type FROM information_schema.ROUTINES "
-            "WHERE routine_schema = %s AND routine_type IN ('PROCEDURE', 'FUNCTION') "
-            "ORDER BY routine_type, routine_name",
-            (db_name,),
-        )
-        for routine_name, routine_type in cursor.fetchall():
-            target = inventory.procedures if str(routine_type) == "PROCEDURE" else inventory.functions
-            kind = "PROCEDURE" if str(routine_type) == "PROCEDURE" else "FUNCTION"
-            target[str(routine_name)] = ObjectDef(
-                name=str(routine_name), ddl=normalize_ddl(_show_create(cursor, kind, db_name, str(routine_name)))
-            )
-
-        cursor.execute(
+        _read_routines(cursor, db_name, inventory)
+        _read_named_objects(
+            cursor,
+            db_name,
+            inventory.triggers,
             "SELECT trigger_name FROM information_schema.TRIGGERS WHERE trigger_schema = %s ORDER BY trigger_name",
-            (db_name,),
+            "TRIGGER",
         )
-        for (trigger_name,) in cursor.fetchall():
-            inventory.triggers[str(trigger_name)] = ObjectDef(
-                name=str(trigger_name), ddl=normalize_ddl(_show_create(cursor, "TRIGGER", db_name, str(trigger_name)))
-            )
-
-        cursor.execute(
+        _read_named_objects(
+            cursor,
+            db_name,
+            inventory.events,
             "SELECT event_name FROM information_schema.EVENTS WHERE event_schema = %s ORDER BY event_name",
-            (db_name,),
+            "EVENT",
         )
-        for (event_name,) in cursor.fetchall():
-            inventory.events[str(event_name)] = ObjectDef(
-                name=str(event_name), ddl=normalize_ddl(_show_create(cursor, "EVENT", db_name, str(event_name)))
-            )
     return inventory
+
+
+def _read_named_objects(
+    cursor: pymysql.cursors.Cursor,
+    db_name: str,
+    target: dict[str, ObjectDef],
+    query: str,
+    kind: str,
+) -> None:
+    """按名册查询逐个 SHOW CREATE，填充单一类型的对象字典（视图/触发器/事件共用）。"""
+    cursor.execute(query, (db_name,))
+    for (object_name,) in cursor.fetchall():
+        target[str(object_name)] = ObjectDef(
+            name=str(object_name), ddl=strip_definer(_show_create(cursor, kind, db_name, str(object_name)))
+        )
+
+
+def _read_routines(cursor: pymysql.cursors.Cursor, db_name: str, inventory: DatabaseInventory) -> None:
+    """存储过程与函数同表存放，按 routine_type 分拣到两个字典。"""
+    cursor.execute(
+        "SELECT routine_name, routine_type FROM information_schema.ROUTINES "
+        "WHERE routine_schema = %s AND routine_type IN ('PROCEDURE', 'FUNCTION') "
+        "ORDER BY routine_type, routine_name",
+        (db_name,),
+    )
+    for routine_name, routine_type in cursor.fetchall():
+        is_procedure = str(routine_type) == "PROCEDURE"
+        target = inventory.procedures if is_procedure else inventory.functions
+        target[str(routine_name)] = ObjectDef(
+            name=str(routine_name),
+            ddl=strip_definer(
+                _show_create(cursor, "PROCEDURE" if is_procedure else "FUNCTION", db_name, str(routine_name))
+            ),
+        )
 
 
 def _sample_table(

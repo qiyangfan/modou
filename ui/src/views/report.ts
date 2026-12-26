@@ -11,6 +11,8 @@ import {
 import { card, el } from "./shared";
 import { renderPatrolSummary } from "./summary";
 import { renderVerify } from "./verify";
+import { renderCompare } from "./compare";
+import { renderMerge } from "./merge";
 
 export function renderReport(root: HTMLElement, payload: ReportPayload): void {
   root.replaceChildren();
@@ -57,6 +59,12 @@ function renderByKind(root: HTMLElement, payload: ReportPayload): void {
       break;
     case "patrol_summary":
       renderPatrolSummary(root, payload);
+      break;
+    case "compare":
+      renderCompare(root, payload);
+      break;
+    case "merge":
+      renderMerge(root, payload);
       break;
     default: {
       const unknown: never = payload.kind;

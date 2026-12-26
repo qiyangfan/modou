@@ -16,7 +16,7 @@ from modou.index_analysis import (
     fk_required_index_names,
     index_views_from_table,
 )
-from modou.snapshot.model import DatabaseInventory
+from modou.snapshot.model import DatabaseInventory, Snapshot
 
 STATUS_CONFIRMED_UNUSED = "confirmed_unused"
 STATUS_LOW_USE = "low_use"
@@ -213,6 +213,14 @@ def find_redundant_from_inventory(inventory: DatabaseInventory) -> list[Redundan
                     fk_protected=redundant_view.name in fk_protected,
                 )
             )
+    return redundancies
+
+
+def find_redundancies_from_snapshot(snapshot: Snapshot) -> list[RedundantIndex]:
+    """快照级冗余判定：逐库调用 find_redundant_from_inventory（CLI/MCP 离线共用入口）。"""
+    redundancies: list[RedundantIndex] = []
+    for inventory in snapshot.databases.values():
+        redundancies.extend(find_redundant_from_inventory(inventory))
     return redundancies
 
 

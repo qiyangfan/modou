@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 import sqlglot
 from sqlglot import exp
 
+from modou.db import quote_ident
+from modou.diff.render import collapse_ddl_whitespace
 from modou.replay.splitter import unwrap_version_conditional
 from modou.snapshot.model import (
     CheckDef,
@@ -25,6 +28,8 @@ from modou.snapshot.model import (
     ObjectDef,
     TableDef,
 )
+
+T = TypeVar("T")
 
 # 建库/改库语句的字符集从 collation 前缀推导（MySQL collation 命名恒为 <charset>_<suffix>，
 # 含 charset 为 binary、collation 为 binary 的特例，前缀规则同样成立）
@@ -85,12 +90,15 @@ def synthesize(
         previous, target = previous_inventories.get(db_name), target_inventories.get(db_name)
         if target is None:
             result.ddl_statements.append(f"DROP DATABASE {qualify(db_name)};")
+            if previous is not None:
+                result.tables_dropped += len(previous.tables)
             touched.append(db_name)
             continue
         if previous is None:
             result.ddl_statements.append(
                 f"CREATE DATABASE {qualify(db_name)} CHARACTER SET {target.charset} COLLATE {target.collation};"
             )
+            result.tables_created += len(target.tables)
             touched.append(db_name)
         elif (previous.charset, previous.collation) != (target.charset, target.collation):
             result.ddl_statements.append(
@@ -100,9 +108,6 @@ def synthesize(
         _synthesize_tables(result, touched, db_name, previous, target)
         _synthesize_objects(result, touched, db_name, previous, target)
 
-    result.tables_created = sum(1 for s in result.ddl_statements if s.startswith("CREATE TABLE "))
-    result.tables_dropped = sum(1 for s in result.ddl_statements if s.startswith("DROP TABLE "))
-    result.tables_altered = sum(1 for s in result.ddl_statements if s.startswith("ALTER TABLE "))
     result.objects_changed = _count_object_changes(previous_inventories, target_inventories)
     result.databases = sorted(dict.fromkeys(touched))
     _preserve_dml(result, target_inventories, dml_statements, default_database=default_database)
@@ -112,12 +117,8 @@ def synthesize(
 def qualify(db_name: str, name: str | None = None) -> str:
     """反引号限定名；单参时仅库名，双参时输出 `db`.`name`。"""
     if name is None:
-        return quote(db_name)
-    return f"{quote(db_name)}.{quote(name)}"
-
-
-def quote(name: str) -> str:
-    return "`" + name.replace("`", "``") + "`"
+        return quote_ident(db_name)
+    return f"{quote_ident(db_name)}.{quote_ident(name)}"
 
 
 def assemble_artifact(header: str, result: SynthesisResult) -> str:
@@ -157,14 +158,17 @@ def _synthesize_tables(
         previous_table, target_table = previous_tables.get(name), target.tables.get(name)
         if target_table is None:
             result.ddl_statements.append(f"DROP TABLE {qualify(db_name, name)};")
+            result.tables_dropped += 1
             touched.append(db_name)
         elif previous_table is None:
             result.ddl_statements.append(_create_table(db_name, target_table))
+            result.tables_created += 1
             touched.append(db_name)
         else:
             alter = _alter_table(db_name, previous_table, target_table)
             if alter is not None:
                 result.ddl_statements.append(alter)
+                result.tables_altered += 1
                 touched.append(db_name)
 
 
@@ -205,7 +209,7 @@ def _column_actions(previous_table: TableDef, target_table: TableDef) -> list[st
             renames.add(name)
     renamed_ordinals = {previous_by_name[name].ordinal for name in renames}
 
-    actions: list[str] = [f"DROP COLUMN {quote(name)}" for name in removed if name not in renames]
+    actions: list[str] = [f"DROP COLUMN {quote_ident(name)}" for name in removed if name not in renames]
     # 列增改按目标位次输出（ADD 的锚点引用更低位次的列，先低位次后高位次）
     column_ops: list[tuple[int, str]] = []
     for name in added:
@@ -230,7 +234,10 @@ def _column_actions(previous_table: TableDef, target_table: TableDef) -> list[st
         ordinal = previous_by_name[old_name].ordinal
         new_name = rename_by_ordinal[ordinal]
         column_ops.append(
-            (ordinal, f"CHANGE COLUMN {quote(old_name)} {_render_column_def(target_by_name[new_name], target_table)}")
+            (
+                ordinal,
+                f"CHANGE COLUMN {quote_ident(old_name)} {_render_column_def(target_by_name[new_name], target_table)}",
+            )
         )
     column_ops.sort(key=lambda item: item[0])
     actions.extend(action for _, action in column_ops)
@@ -242,23 +249,37 @@ def _anchor(table: TableDef, ordinal: int) -> str:
     if ordinal <= 1:
         return "FIRST"
     previous_column = next((c for c in table.columns if c.ordinal == ordinal - 1), None)
-    return f"AFTER {quote(previous_column.name)}" if previous_column else "FIRST"
+    return f"AFTER {quote_ident(previous_column.name)}" if previous_column else "FIRST"
+
+
+def _named_set_diff[T](
+    previous_by_name: dict[str, T], target_by_name: dict[str, T]
+) -> tuple[list[str], list[str], list[str]]:
+    """按名集合三分：`(dropped, changed, added)`，各自按名排序。
+
+    dropped = 上一状态独有；changed = 两态同名但定义不同（dataclass 比较）；
+    added = 目标态独有。三个调用方（索引/外键/CHECK）只负责把名字映射成各自语法的 DDL 片段。
+    """
+    dropped = sorted(set(previous_by_name) - set(target_by_name))
+    changed = sorted(
+        name for name in set(previous_by_name) & set(target_by_name) if previous_by_name[name] != target_by_name[name]
+    )
+    added = sorted(set(target_by_name) - set(previous_by_name))
+    return dropped, changed, added
 
 
 def _index_actions(previous_table: TableDef, target_table: TableDef) -> list[str]:
     """索引差异：删在前（FK 依赖的索引先于列操作），增在后；改名按 DROP+ADD。"""
     previous_by_name = {i.name: i for i in previous_table.indexes}
     target_by_name = {i.name: i for i in target_table.indexes}
-    dropped_names = sorted(set(previous_by_name) - set(target_by_name))
+    dropped, changed, added = _named_set_diff(previous_by_name, target_by_name)
     actions: list[str] = [
-        "DROP PRIMARY KEY" if name == "PRIMARY" else f"DROP INDEX {quote(name)}" for name in dropped_names
+        "DROP PRIMARY KEY" if name == "PRIMARY" else f"DROP INDEX {quote_ident(name)}" for name in dropped
     ]
-    for name in sorted(set(previous_by_name) & set(target_by_name)):
-        if previous_by_name[name] != target_by_name[name]:
-            actions.append("DROP PRIMARY KEY" if name == "PRIMARY" else f"DROP INDEX {quote(name)}")
-            actions.append(_render_add_index(target_by_name[name]))
-    added_names = sorted(set(target_by_name) - set(previous_by_name))
-    actions.extend(_render_add_index(target_by_name[name]) for name in added_names)
+    for name in changed:
+        actions.append("DROP PRIMARY KEY" if name == "PRIMARY" else f"DROP INDEX {quote_ident(name)}")
+        actions.append(_render_add_index(target_by_name[name]))
+    actions.extend(_render_add_index(target_by_name[name]) for name in added)
     return actions
 
 
@@ -266,7 +287,7 @@ def _render_add_index(index: IndexDef) -> str:
     if index.name == "PRIMARY":
         return f"PRIMARY KEY {_render_index_parts(index)}"
     kind = "UNIQUE KEY" if index.unique else "KEY"
-    return f"ADD {kind} {quote(index.name)} {_render_index_parts(index)}"
+    return f"ADD {kind} {quote_ident(index.name)} {_render_index_parts(index)}"
 
 
 def _render_index_parts(index: IndexDef) -> str:
@@ -282,31 +303,29 @@ def _render_index_part(part: IndexPart) -> str:
             expression = expression[1:-1].strip()
         return f"({expression})"
     if part.sub_part:
-        return f"{quote(part.column)}({part.sub_part})"
-    return quote(part.column)
+        return f"{quote_ident(part.column)}({part.sub_part})"
+    return quote_ident(part.column)
 
 
 def _foreign_key_actions(db_name: str, previous_table: TableDef, target_table: TableDef) -> list[str]:
     """外键差异：删在前增在后；引用表带库名限定（产物执行期无 USE 上下文）。"""
     previous_by_name = {fk.name: fk for fk in previous_table.foreign_keys}
     target_by_name = {fk.name: fk for fk in target_table.foreign_keys}
-    dropped_names = sorted(set(previous_by_name) - set(target_by_name))
-    actions: list[str] = [f"DROP FOREIGN KEY {quote(name)}" for name in dropped_names]
-    for name in sorted(set(previous_by_name) & set(target_by_name)):
-        if previous_by_name[name] != target_by_name[name]:
-            actions.append(f"DROP FOREIGN KEY {quote(name)}")
-            actions.append(_render_add_foreign_key(name, target_by_name[name], db_name))
-    added_names = sorted(set(target_by_name) - set(previous_by_name))
-    actions.extend(_render_add_foreign_key(name, target_by_name[name], db_name) for name in added_names)
+    dropped, changed, added = _named_set_diff(previous_by_name, target_by_name)
+    actions = [f"DROP FOREIGN KEY {quote_ident(name)}" for name in dropped]
+    for name in changed:
+        actions.append(f"DROP FOREIGN KEY {quote_ident(name)}")
+        actions.append(_render_add_foreign_key(name, target_by_name[name], db_name))
+    actions.extend(_render_add_foreign_key(name, target_by_name[name], db_name) for name in added)
     return actions
 
 
 def _render_add_foreign_key(name: str, fk: ForeignKeyDef, db_name: str) -> str:
-    columns = ", ".join(quote(c) for c in fk.columns)
-    ref_columns = ", ".join(quote(c) for c in fk.ref_columns)
+    columns = ", ".join(quote_ident(c) for c in fk.columns)
+    ref_columns = ", ".join(quote_ident(c) for c in fk.ref_columns)
     # 引用表带库名限定：产物执行期无 USE 上下文
     references = f"REFERENCES {qualify(db_name, fk.ref_table)} ({ref_columns})"
-    text = f"ADD CONSTRAINT {quote(name)} FOREIGN KEY ({columns}) {references}"
+    text = f"ADD CONSTRAINT {quote_ident(name)} FOREIGN KEY ({columns}) {references}"
     if fk.on_delete and fk.on_delete != "NO ACTION":
         text += f" ON DELETE {fk.on_delete}"
     if fk.on_update and fk.on_update != "NO ACTION":
@@ -318,20 +337,18 @@ def _check_actions(previous_table: TableDef, target_table: TableDef) -> list[str
     """CHECK 差异：删除用 DROP CONSTRAINT，新增带 ENFORCED 标注。"""
     previous_by_name = {c.name: c for c in previous_table.check_constraints}
     target_by_name = {c.name: c for c in target_table.check_constraints}
-    dropped_names = sorted(set(previous_by_name) - set(target_by_name))
-    actions: list[str] = [f"DROP CONSTRAINT {quote(name)}" for name in dropped_names]
-    for name in sorted(set(previous_by_name) & set(target_by_name)):
-        if previous_by_name[name] != target_by_name[name]:
-            actions.append(f"DROP CONSTRAINT {quote(name)}")
-            actions.append(_render_add_check(target_by_name[name]))
-    added_names = sorted(set(target_by_name) - set(previous_by_name))
-    actions.extend(_render_add_check(target_by_name[name]) for name in added_names)
+    dropped, changed, added = _named_set_diff(previous_by_name, target_by_name)
+    actions = [f"DROP CONSTRAINT {quote_ident(name)}" for name in dropped]
+    for name in changed:
+        actions.append(f"DROP CONSTRAINT {quote_ident(name)}")
+        actions.append(_render_add_check(target_by_name[name]))
+    actions.extend(_render_add_check(target_by_name[name]) for name in added)
     return actions
 
 
 def _render_add_check(check: CheckDef) -> str:
     enforced = "NOT ENFORCED" if check.enforced == "NO" else "ENFORCED"
-    return f"ADD CONSTRAINT {quote(check.name)} CHECK {check.expression} {enforced}"
+    return f"ADD CONSTRAINT {quote_ident(check.name)} CHECK {check.expression} {enforced}"
 
 
 def _option_actions(previous_table: TableDef, target_table: TableDef) -> list[str]:
@@ -350,6 +367,9 @@ def _option_actions(previous_table: TableDef, target_table: TableDef) -> list[st
     return actions
 
 
+# 非表对象的同义词形态：与 diff/render.py 的 _OBJECT_CATEGORIES（tables/views/… 六类）
+# 刻意不同——本表无 tables（表走专门的 _synthesize_tables），第二列是 SHOW CREATE 的
+# kind 大写词而非 object_type 小写名。两侧新增/删减对象类型时须同步修改（同步锚点）。
 _OBJECT_FIELDS: tuple[tuple[str, str], ...] = (
     ("views", "VIEW"),
     ("procedures", "PROCEDURE"),
@@ -374,7 +394,7 @@ def _synthesize_objects(
             result.ddl_statements.append(f"DROP {kind} {qualify(db_name, name)};")
             touched.append(db_name)
         for name in sorted(set(previous_objects) & set(target_objects)):
-            if previous_objects[name].ddl != target_objects[name].ddl:
+            if collapse_ddl_whitespace(previous_objects[name].ddl) != collapse_ddl_whitespace(target_objects[name].ddl):
                 result.ddl_statements.append(f"DROP {kind} {qualify(db_name, name)};")
                 result.ddl_statements.append(_qualify_object_create(db_name, target_objects[name]) + ";")
                 touched.append(db_name)
@@ -408,7 +428,8 @@ def _count_object_changes(
             count += sum(
                 1
                 for name in set(previous_objects) & set(target_objects)
-                if previous_objects[name].ddl != target_objects[name].ddl
+                if collapse_ddl_whitespace(previous_objects[name].ddl)
+                != collapse_ddl_whitespace(target_objects[name].ddl)
             )
     return count
 
@@ -493,7 +514,7 @@ def _resolve_target(
 
 def _render_column_def(column: ColumnDef, table: TableDef) -> str:
     """由内省结构化字段渲染列定义（MODIFY/CHANGE/ADD 通用）。"""
-    parts = [quote(column.name), column.column_type]
+    parts = [quote_ident(column.name), column.column_type]
     if column.generation_expression:
         stored = "STORED" if "STORED" in column.extra.upper() else "VIRTUAL"
         parts.append(f"GENERATED ALWAYS AS ({column.generation_expression}) {stored}")

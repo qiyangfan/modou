@@ -16,15 +16,27 @@ from typing import Any
 import pymysql
 from pymysql.connections import Connection
 
-from modou import __version__
 from modou.changeset.pack import ChangesetValidationError, PackResult, pack_changeset, split_packed
 from modou.db import quote_ident
 from modou.equivalence import CompareReport, SideState, compare_states, live_row_reader
-from modou.merge.report import EXIT_ERROR, EXIT_GATE_FAILED, EXIT_OK, MergeReport, merge_to_json, render_merge_text
+from modou.merge.header import artifact_header
+from modou.merge.report import (
+    EXIT_ERROR,
+    EXIT_GATE_FAILED,
+    EXIT_OK,
+    ArtifactSummary,
+    ChangesetSummary,
+    MergeReport,
+    PreviousState,
+    merge_to_json,
+    render_merge_text,
+)
+from modou.merge.report import VerificationSummary as VerificationSummary
 from modou.merge.synthesize import SynthesisResult, assemble_artifact, synthesize
 from modou.replay import env as replay_env
 from modou.replay.container import ShadowMySQL
 from modou.replay.replay import ReplayError, ReplayResult, replay_statements
+from modou.replay.session import set_session_sql_mode
 from modou.replay.shadow_runner import run_with_two_shadows
 from modou.replay.splitter import split_statements
 from modou.snapshot.compat import unsupported_version_errors, version_series
@@ -131,7 +143,10 @@ def _merge_on_shadows(
     meta_a, p0, p1 = _build_target_state(params_a, spec, pack, default_database)
     # 净效果合成与装配（纯内核；产物字节不含时间戳，出处头除外）
     synthesis = synthesize(p0, p1, _collect_dml(pack), default_database=default_database)
-    artifact = assemble_artifact(_header(changeset_dir, spec, pack, synthesis), synthesis)
+    artifact = assemble_artifact(
+        artifact_header(changeset_dir, f"{spec.kind} {spec.display}", spec.fingerprint, pack, synthesis),
+        synthesis,
+    )
     # 影子 B：同种子重建 → 执行产物（P2）
     meta_b, artifact_replay = _build_artifact_state(params_b, spec, artifact, default_database)
     note = ""
@@ -324,14 +339,9 @@ def _seed_shadow(conn: Connection, spec: PreviousSpec, default_database: str | N
 
 def _prepare_session(conn: Connection, sql_mode: str, default_database: str | None) -> None:
     if sql_mode:
-        _set_session_sql_mode(conn, sql_mode)
+        set_session_sql_mode(conn, sql_mode)
     if default_database is not None:
         conn.select_db(default_database)
-
-
-def _set_session_sql_mode(conn: Connection, sql_mode: str) -> None:
-    with conn.cursor() as cursor:
-        cursor.execute("SET SESSION sql_mode = %s", (sql_mode,))
 
 
 def _replay_changeset(conn: Connection, pack: PackResult, sql_mode: str, default_database: str | None) -> ReplayResult:
@@ -367,54 +377,34 @@ def _collect_dml(pack: PackResult) -> list[tuple[str, int, str]]:
     return refs
 
 
-def _header(changeset_dir: Path, spec: PreviousSpec, pack: PackResult, synthesis: SynthesisResult) -> str:
-    """产物出处头；时间戳只出现在头部，正文字节稳定（ADR-0010）。"""
-    generated_at = datetime.now(UTC).isoformat(timespec="seconds")
-    statements = len(split_packed(pack.packed_sql))
-    lines = [
-        "-- " + "=" * 77,
-        "-- 墨斗（modou）净效果合并脚本：机械生成，请勿手改。",
-        "-- 语义：上一状态 + 本产物 ≡ 上一状态 + 变更集（终态）；已通过结构 + 数据全维度等价验证。",
-        f"-- 来源变更集：{changeset_dir.name}（{statements} 条语句）；"
-        f"上一状态：{spec.kind} {spec.display}（指纹 {spec.fingerprint}）",
-        f"-- 摘要：净效果 DDL {len(synthesis.ddl_statements)} 条；保留 DML {len(synthesis.dml_kept)} 条；"
-        f"过滤 DML {len(synthesis.filtered)} 条（作用于终态不存在的表）",
-        f"-- 生成：modou {__version__}，{generated_at}",
-        "-- 前导：SET NAMES utf8mb4（会话字符集）；SET FOREIGN_KEY_CHECKS=0/1（装配期顺序无关，执行完复位）。",
-        "-- " + "=" * 77,
-        "",
-    ]
-    return "\n".join(lines) + "\n"
-
-
 def _replay_error_text(stage: str, error: ReplayError) -> str:
     return (
         f"{stage} replay failed at statement #{error.statement_index}: error {error.error_code}: {error.error_message}"
     )
 
 
-def _verification_payload(compare_report: Any, note: str) -> dict[str, Any]:
+def _verification_payload(compare_report: Any, note: str) -> VerificationSummary:
     """验证门槛结论摘要；产物执行失败时无 compare 结论（findings=None）。"""
     if compare_report is None:
-        return {
-            "passed": False,
-            "structure_differences": 0,
-            "data_differences": 0,
-            "data_scope": "full",
-            "note": note,
-            "findings": None,
-        }
+        return VerificationSummary(
+            passed=False,
+            structure_differences=0,
+            data_differences=0,
+            data_scope="full",
+            note=note,
+            findings=None,
+        )
     from modou.equivalence.report import findings_payload
 
     passed = compare_report.exit_code == 0
-    return {
-        "passed": passed,
-        "structure_differences": compare_report.structure_differences,
-        "data_differences": compare_report.data_differences,
-        "data_scope": compare_report.data_coverage.scope or "full",
-        "note": note,
-        "findings": None if passed else findings_payload(compare_report),
-    }
+    return VerificationSummary(
+        passed=passed,
+        structure_differences=compare_report.structure_differences,
+        data_differences=compare_report.data_differences,
+        data_scope=compare_report.data_coverage.scope or "full",
+        note=note,
+        findings=None if passed else findings_payload(compare_report),
+    )
 
 
 def _error_outcome(output_path: Path, errors: list[str]) -> MergeOutcome:
@@ -436,7 +426,7 @@ def _success_outcome(
     output_path: Path,
     written: bool,
     synthesis: SynthesisResult,
-    verification: dict[str, Any],
+    verification: VerificationSummary,
 ) -> MergeOutcome:
     statements = len(split_packed(pack.packed_sql))
     report = MergeReport(
@@ -445,21 +435,21 @@ def _success_outcome(
         env_errors=[],
         output_path=str(output_path),
         output_written=written,
-        changeset={
-            "dir": changeset_dir.name,
-            "files": len(pack.discovery.items) if pack.discovery else 0,
-            "statements": statements,
-        },
-        previous={"kind": spec.kind, "source": spec.display, "fingerprint": spec.fingerprint},
-        artifact={
-            "ddl_statements": len(synthesis.ddl_statements),
-            "dml_statements": len(synthesis.dml_kept),
-            "databases": list(synthesis.databases),
-            "tables_created": synthesis.tables_created,
-            "tables_altered": synthesis.tables_altered,
-            "tables_dropped": synthesis.tables_dropped,
-            "objects_changed": synthesis.objects_changed,
-        },
+        changeset=ChangesetSummary(
+            dir=changeset_dir.name,
+            files=len(pack.discovery.items) if pack.discovery else 0,
+            statements=statements,
+        ),
+        previous=PreviousState(kind=spec.kind, source=spec.display, fingerprint=spec.fingerprint),
+        artifact=ArtifactSummary(
+            ddl_statements=len(synthesis.ddl_statements),
+            dml_statements=len(synthesis.dml_kept),
+            databases=list(synthesis.databases),
+            tables_created=synthesis.tables_created,
+            tables_altered=synthesis.tables_altered,
+            tables_dropped=synthesis.tables_dropped,
+            objects_changed=synthesis.objects_changed,
+        ),
         filtered_dml=[
             {
                 "source_file": f.source_file,

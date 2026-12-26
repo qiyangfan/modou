@@ -24,12 +24,12 @@ from modou.equivalence.kernel import (
 )
 from modou.equivalence.report import (
     REPORT_KIND,
-    REPORT_VERSION,
     compare_to_json,
     findings_payload,
     render_compare_text,
 )
-from modou.equivalence.state import load_snapshot_file, resolve_side
+from modou.equivalence.state import resolve_side
+from modou.reportcommon import REPORT_VERSION
 
 __all__ = [
     "ANCHOR_PRIMARY_KEY",
@@ -54,7 +54,6 @@ __all__ = [
     "compare_to_json",
     "findings_payload",
     "live_row_reader",
-    "load_snapshot_file",
     "render_compare_text",
     "resolve_side",
 ]

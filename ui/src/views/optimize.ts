@@ -4,7 +4,13 @@ import type {
   OptimizeSuggestion,
   ReportPayload,
 } from "../types";
-import { card, el, rowsLine } from "./shared";
+import {
+  card,
+  el,
+  renderErrorList,
+  renderGroupedByDatabase,
+  rowsLine,
+} from "./shared";
 
 interface OptimizeData {
   exit_code: number;
@@ -36,16 +42,8 @@ export function renderOptimize(
 
 function renderOptimizeErrors(root: HTMLElement, data: OptimizeData): void {
   // 失败报告（exit 2）的失败原因必须可见，不能只留「AI 未配置」误导
-  for (const err of data.env_errors ?? []) {
-    root.appendChild(
-      card(el("span", "badge error", "环境错误"), el("span", undefined, err)),
-    );
-  }
-  for (const err of data.input_errors ?? []) {
-    root.appendChild(
-      card(el("span", "badge error", "输入错误"), el("span", undefined, err)),
-    );
-  }
+  renderErrorList(root, data.env_errors, "环境错误");
+  renderErrorList(root, data.input_errors, "输入错误");
 }
 
 function renderEvidence(
@@ -91,24 +89,23 @@ function renderStatements(
   root: HTMLElement,
   databases: OptimizeData["databases"],
 ): void {
-  for (const [db, grouped] of Object.entries(databases ?? {})) {
-    root.appendChild(el("h2", undefined, `库 ${db}`));
-    for (const stmt of grouped.statements ?? []) {
-      renderStatement(root, stmt);
-    }
-  }
+  renderGroupedByDatabase<
+    { statements: OptimizeStatement[] },
+    OptimizeStatement
+  >(root, databases ?? {}, {
+    renderOne: renderStatement,
+    select: (grouped) => grouped.statements,
+  });
 }
 
-function renderStatement(root: HTMLElement, stmt: OptimizeStatement): void {
-  root.appendChild(
-    card(
-      el("span", "badge kind", `语句 #${stmt.index}`),
-      el("pre", undefined, stmt.sql),
-      el("div", "muted", `基线代价 ${stmt.baseline?.cost ?? "不可得"}`),
-    ),
+function renderStatement(stmt: OptimizeStatement): HTMLElement {
+  const box = card(
+    el("span", "badge kind", `语句 #${stmt.index}`),
+    el("pre", undefined, stmt.sql),
+    el("div", "muted", `基线代价 ${stmt.baseline?.cost ?? "不可得"}`),
   );
   for (const finding of stmt.findings ?? []) {
-    root.appendChild(
+    box.appendChild(
       card(
         el("span", "badge warning", "发现"),
         el("span", undefined, finding.message),
@@ -116,8 +113,9 @@ function renderStatement(root: HTMLElement, stmt: OptimizeStatement): void {
     );
   }
   for (const suggestion of stmt.suggestions ?? []) {
-    root.appendChild(suggestionCard(suggestion));
+    box.appendChild(suggestionCard(suggestion));
   }
+  return box;
 }
 
 function suggestionCard(suggestion: OptimizeSuggestion): HTMLElement {

@@ -1,6 +1,13 @@
 // ── 变更验收 ────────────────────────────────────────────────────────────────
 import type { ReportPayload, VerifyConclusion } from "../types";
-import { card, detailCard, el } from "./shared";
+import {
+  card,
+  detailCard,
+  el,
+  errorCard,
+  renderErrorList,
+  renderGroupedByDatabase,
+} from "./shared";
 
 interface VerifyData {
   exit_code: number;
@@ -23,11 +30,22 @@ interface VerifyData {
   databases: Record<string, VerifyConclusion[]>;
 }
 
-const CONCLUSION_LABELS: Record<string, string> = {
-  missing_execution: "漏执行",
-  wrong_execution: "错执行",
-  historical_drift: "历史漂移",
-};
+// 结论 kind 三元组：标签 + 徽章样式，单源供所有渲染点消费。
+const CONCLUSION_KINDS: Record<string, { label: string; badgeClass: string }> =
+  {
+    missing_execution: { label: "漏执行", badgeClass: "removed" },
+    wrong_execution: { label: "错执行", badgeClass: "error" },
+    historical_drift: { label: "历史漂移", badgeClass: "changed" },
+  };
+
+function conclusionBadge(kind: string): HTMLElement {
+  const spec = CONCLUSION_KINDS[kind];
+  return el(
+    "span",
+    `badge ${spec?.badgeClass ?? "changed"}`,
+    spec?.label ?? kind,
+  );
+}
 
 export function renderVerify(root: HTMLElement, payload: ReportPayload): void {
   const data = payload.data as unknown as VerifyData;
@@ -35,12 +53,11 @@ export function renderVerify(root: HTMLElement, payload: ReportPayload): void {
   renderVerifyHeader(root, data);
   renderVerifyErrors(root, data, envErrors);
   const databases = data.databases ?? {};
-  const names = Object.keys(databases);
-  if (names.length === 0) {
+  if (Object.keys(databases).length === 0) {
     renderAllConsistent(root, data, envErrors);
     return;
   }
-  renderVerifyDatabases(root, names, databases);
+  renderGroupedByDatabase(root, databases, { renderOne: conclusionCard });
 }
 
 function renderVerifyHeader(root: HTMLElement, data: VerifyData): void {
@@ -64,18 +81,9 @@ function renderVerifyErrors(
   envErrors: string[],
 ): void {
   for (const err of envErrors) {
-    root.appendChild(
-      card(
-        el("span", "badge error", "环境/输入错误"),
-        el("span", undefined, err),
-      ),
-    );
+    root.appendChild(errorCard("环境/输入错误", err));
   }
-  for (const err of data.input_errors ?? []) {
-    root.appendChild(
-      card(el("span", "badge error", "输入错误"), el("span", undefined, err)),
-    );
-  }
+  renderErrorList(root, data.input_errors, "输入错误");
   if (data.replay_error) {
     const err = data.replay_error;
     root.appendChild(
@@ -117,30 +125,6 @@ function renderAllConsistent(
   }
 }
 
-function renderVerifyDatabases(
-  root: HTMLElement,
-  names: string[],
-  databases: Record<string, VerifyConclusion[]>,
-): void {
-  for (const db of names) {
-    root.appendChild(el("h2", undefined, `库 ${db}`));
-    for (const conclusion of databases[db] ?? []) {
-      root.appendChild(conclusionCard(conclusion));
-    }
-  }
-}
-
 function conclusionCard(conclusion: VerifyConclusion): HTMLElement {
-  const badgeClass =
-    conclusion.kind === "missing_execution"
-      ? "removed"
-      : conclusion.kind === "wrong_execution"
-        ? "error"
-        : "changed";
-  const badge = el(
-    "span",
-    `badge ${badgeClass}`,
-    CONCLUSION_LABELS[conclusion.kind] ?? conclusion.kind,
-  );
-  return detailCard(badge, conclusion);
+  return detailCard(conclusionBadge(conclusion.kind), conclusion);
 }

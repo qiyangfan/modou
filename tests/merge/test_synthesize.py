@@ -196,6 +196,25 @@ class TestObjects:
         joined = "\n".join(result.ddl_statements)
         assert joined.index("DROP PROCEDURE `shop`.`sp`;") < joined.index("CREATE PROCEDURE `shop`.`sp`")
 
+    def test_whitespace_only_ddl_difference_not_changed(self) -> None:
+        """跨版本的换行/缩进差异不算对象变更，与 diff 车道 twoway 同一口径。"""
+        previous = _inv()
+        previous.views["v_join"] = ObjectDef(name="v_join", ddl="CREATE VIEW v_join AS\n        SELECT 1")
+        target = _inv()
+        target.views["v_join"] = ObjectDef(name="v_join", ddl="CREATE VIEW v_join AS SELECT 1")
+        result = synthesize({"shop": previous}, {"shop": target}, [])
+        assert result.ddl_statements == []
+        assert result.objects_changed == 0
+
+
+class TestStatementCounters:
+    def test_created_altered_dropped_counters(self) -> None:
+        """建/改/删表计数按发射点累计，与产物语句一一对应。"""
+        previous = _inv(tables={"legacy": _table("legacy"), "orders": _table(comment="")})
+        target = _inv(tables={"orders": _table(comment="运单表"), "fresh": _table("fresh")})
+        result = synthesize({"shop": previous}, {"shop": target}, [])
+        assert (result.tables_created, result.tables_altered, result.tables_dropped) == (1, 1, 1)
+
 
 # ── 4.3 DML 保留与过滤 ───────────────────────────────────────────────────
 

@@ -89,7 +89,7 @@ def test_discovery_warns_on_nested_sql_files(tmp_path: Path) -> None:
     (nested / "old.sql").write_text("SELECT 2;", encoding="utf-8")
     result = discover_changeset(tmp_path)
     assert result.errors == []
-    assert any("backup/old.sql" in w for w in result.warnings)
+    assert any("backup/old.sql" in w.message for w in result.warnings)
 
 
 # ── 容器型字段的 JSON 畸形 → ValueError ────────────────────────────────────

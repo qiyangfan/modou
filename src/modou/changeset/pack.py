@@ -5,17 +5,28 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import sqlglot
 from sqlglot import exp
 
 from modou import __version__
-from modou.changeset.discovery import ChangeFile, DiscoveryResult, discover_changeset
+from modou.changeset.discovery import (
+    CODE_LEGACY_FILENAME,
+    CODE_SEQUENCE_GAP,
+    CODE_SUBDIRECTORY_SQL,
+    CODE_TIMESTAMP_NUMBERING,
+    ChangeFile,
+    DiscoveryResult,
+    discover_changeset,
+)
 from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
+from modou.liannu_advisory import WARNING_LEVEL_MAP
+from modou.replay.parsing import parse_mysql
 from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
 
 SUPPORTED_TARGET_MAJORS = ("5.7", "8.0")
@@ -24,8 +35,7 @@ SUPPORTED_TARGET_MAJORS = ("5.7", "8.0")
 # 不计入变更集语句序号（见 split_packed）。
 PREAMBLE_STATEMENT = "SET NAMES utf8mb4"
 
-# 外部规范审核级别三档 → 打包预警三档的映射
-_EXTERNAL_LEVEL_MAP = {"error": "high", "warning": "medium", "hint": "info"}
+# 外部规范审核级别三档 → 打包预警三档：映射单源在 liannu_advisory.WARNING_LEVEL_MAP。
 # 切分器已消费 DELIMITER 行；过程体语句按头部识别跳过（引擎不审核存储过程块）
 _ROUTINE_STATEMENT_PREFIXES = ("CREATE PROCEDURE", "CREATE TRIGGER", "CREATE FUNCTION", "CREATE EVENT")
 
@@ -214,16 +224,12 @@ def _external_file_advisory(
         if upper.startswith(_ROUTINE_STATEMENT_PREFIXES):
             stats["skipped_statements"] += 1
             continue
-        unwrapped, version_gate = unwrap_version_conditional(statement)
-        parse_text = unwrapped if version_gate is not None else statement
-        try:
-            node = sqlglot.parse_one(parse_text, dialect="mysql")
-        except (sqlglot.errors.ParseError, ValueError):
+        node = parse_mysql(statement, strict=False)
+        if node is None:
             stats["skipped_statements"] += 1
             continue
-        if node is None:
-            continue
-        eligible.append(parse_text.rstrip().rstrip(";"))
+        unwrapped, version_gate = unwrap_version_conditional(statement)
+        eligible.append(unwrapped.rstrip().rstrip(";"))
         eligible_offsets.append(offset)
         eligible_gates.append(version_gate)
     if not eligible:
@@ -241,6 +247,7 @@ def _external_file_advisory(
         )
         offset = eligible_offsets[idx]
         stats["advisory_hits"] += 1
+        # 与 _statement_warnings 的版本条件注释保持同一措辞（同步锚点）
         version_note = (
             f"（该语句带版本条件 /*!{gate}，仅 MySQL ≥ {_gate_label(gate)} 执行）"
             if (gate := eligible_gates[idx]) is not None
@@ -251,7 +258,7 @@ def _external_file_advisory(
                 source_file=item.filename,
                 statement_index=start_index + offset,
                 kind=WARNING_KIND_ADVISORY,
-                level=_EXTERNAL_LEVEL_MAP.get(str(advisory.get("level", "hint")), "info"),
+                level=WARNING_LEVEL_MAP.get(str(advisory.get("level", "hint")), "info"),
                 message=f"外部规范 {advisory.get('rule', 'UNKNOWN')}：{advisory.get('message', '')}{version_note}",
             )
         )
@@ -264,12 +271,15 @@ def _provenance_header(
     statement_count: int,
 ) -> str:
     """生成产物出处头；变更集目录是事实源，合并文件只是派生物。"""
-    destructive = sum(1 for w in warnings if w.kind == "destructive")
-    lock_risk = sum(1 for w in warnings if w.kind == WARNING_KIND_LOCK_RISK)
-    unparseable = sum(1 for w in warnings if w.kind == "unparseable")
-    advisory = sum(1 for w in warnings if w.kind == "advisory")
+    counts = Counter(w.kind for w in warnings)
+    advisory = counts[WARNING_KIND_ADVISORY]
     generated_at = datetime.now(UTC).isoformat(timespec="seconds")
-    summary = f"破坏性语句 {destructive} 条；锁风险标注 {lock_risk} 条；待人工复核 {unparseable} 条"
+    # 摘要分组按预警词汇表固定三档：破坏性 / 锁风险 / 待人工复核；外部规范命中按需追加。
+    summary = (
+        f"破坏性语句 {counts[WARNING_KIND_DESTRUCTIVE]} 条；"
+        f"锁风险标注 {counts[WARNING_KIND_LOCK_RISK]} 条；"
+        f"待人工复核 {counts[WARNING_KIND_UNPARSEABLE]} 条"
+    )
     if advisory:
         # 外部规范审核为 opt-in：仅配置检查程序且产生命中时追加，未配置产物逐字节不变
         summary += f"；外部规范命中 {advisory} 条"
@@ -313,15 +323,19 @@ def _analyze_file(
     return warnings, contains_dml
 
 
+def _parse_text(statement: str) -> str:
+    """送 DDL 预警判定的可解析文本：版本条件包装语句解包，其余原样（M-008 惯用法）。"""
+    unwrapped, version_gate = unwrap_version_conditional(statement)
+    return unwrapped if version_gate is not None else statement
+
+
 def _analyze_statement(
     source_file: str, index: int, statement: str, target_major: str
 ) -> tuple[list[StatementWarning], bool]:
     """单语句预警与 DML 识别；版本条件包装语句解包后照常分析（M-008）。"""
-    unwrapped, version_gate = unwrap_version_conditional(statement)
-    parse_text = unwrapped if version_gate is not None else statement
-    try:
-        node = sqlglot.parse_one(parse_text, dialect="mysql")
-    except (sqlglot.errors.ParseError, ValueError):
+    _, version_gate = unwrap_version_conditional(statement)
+    node = parse_mysql(statement, strict=False)
+    if node is None:
         return [
             StatementWarning(
                 source_file=source_file,
@@ -331,16 +345,15 @@ def _analyze_statement(
                 message="语句无法解析，请人工复核其影响（预警不因解析失败阻塞打包）。",
             )
         ], False
-    if node is None:
-        return [], False
 
     if isinstance(node, (exp.Update, exp.Delete, exp.Insert, exp.Merge, exp.Replace)):
         warnings = _dml_statement_warnings(source_file, index, node)
         is_dml = True
     else:
-        warnings = _ddl_statement_warnings(source_file, index, node, parse_text, target_major)
+        warnings = _ddl_statement_warnings(source_file, index, node, _parse_text(statement), target_major)
         is_dml = False
     if version_gate is not None:
+        # 版本条件注释文案只在两处出现（此处与 _provenance 上方 advisory 路径），措辞必须一致
         note = f"（该语句带版本条件 /*!{version_gate}，仅 MySQL ≥ {_gate_label(version_gate)} 执行）"
         warnings = [replace(w, message=w.message + note) for w in warnings]
     return warnings, is_dml
@@ -371,42 +384,78 @@ def _dml_statement_warnings(source_file: str, index: int, node: exp.Expr) -> lis
     return []
 
 
+def _drop_warning(
+    source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
+) -> list[StatementWarning]:
+    kind = (node.args.get("kind") or "OBJECT").upper()
+    return [
+        StatementWarning(
+            source_file=source_file,
+            statement_index=index,
+            kind=WARNING_KIND_DESTRUCTIVE,
+            level=WARNING_LEVEL_HIGH,
+            message=f"破坏性语句：DROP {kind}，删除后不可恢复，请确认备份与回滚预案。",
+        )
+    ]
+
+
+def _truncate_warning(
+    source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
+) -> list[StatementWarning]:
+    return [
+        StatementWarning(
+            source_file=source_file,
+            statement_index=index,
+            kind=WARNING_KIND_DESTRUCTIVE,
+            level=WARNING_LEVEL_HIGH,
+            message="破坏性语句：TRUNCATE 清空全表数据且不可回滚，请确认备份与回滚预案。",
+        )
+    ]
+
+
+def _alter_algorithm_warning(
+    source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
+) -> list[StatementWarning]:
+    return [
+        StatementWarning(
+            source_file=source_file,
+            statement_index=index,
+            kind=WARNING_KIND_LOCK_RISK,
+            level=WARNING_LEVEL_MEDIUM,
+            message="ALTER 无法解析出执行算法，按 MySQL 默认行为可能为 COPY 全表重建，请人工确认。",
+        )
+    ]
+
+
+def _alter_entry(
+    source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
+) -> list[StatementWarning]:
+    """规则表适配位：入口签名统一为 Expr，窄化后交给 _analyze_alter。"""
+    return _analyze_alter(source_file, index, node, target_major) if isinstance(node, exp.Alter) else []
+
+
+# DDL 预警规则表：一条规则 =（AST 节点类型, 命中判定, 预警构造）；与 lint 包的表驱动同构（B4 单源风格）。
+# 顺序即判定顺序：ALTER 结构化解析优先，Command 文本兜底殿后。
+_DDL_WARNING_RULES: list[
+    tuple[
+        type[exp.Expr],
+        Callable[[exp.Expr, str], bool],
+        Callable[[str, int, exp.Expr, str, str], list[StatementWarning]],
+    ]
+] = [
+    (exp.Drop, lambda _node, _statement: True, _drop_warning),
+    (exp.TruncateTable, lambda _node, _statement: True, _truncate_warning),
+    (exp.Alter, lambda _node, _statement: True, _alter_entry),
+    (exp.Command, lambda _node, statement: statement.upper().lstrip().startswith("ALTER"), _alter_algorithm_warning),
+]
+
+
 def _ddl_statement_warnings(
     source_file: str, index: int, node: exp.Expr, statement: str, target_major: str
 ) -> list[StatementWarning]:
-    if isinstance(node, exp.Drop):
-        kind = (node.args.get("kind") or "OBJECT").upper()
-        return [
-            StatementWarning(
-                source_file=source_file,
-                statement_index=index,
-                kind=WARNING_KIND_DESTRUCTIVE,
-                level=WARNING_LEVEL_HIGH,
-                message=f"破坏性语句：DROP {kind}，删除后不可恢复，请确认备份与回滚预案。",
-            )
-        ]
-    if isinstance(node, exp.TruncateTable):
-        return [
-            StatementWarning(
-                source_file=source_file,
-                statement_index=index,
-                kind=WARNING_KIND_DESTRUCTIVE,
-                level=WARNING_LEVEL_HIGH,
-                message="破坏性语句：TRUNCATE 清空全表数据且不可回滚，请确认备份与回滚预案。",
-            )
-        ]
-    if isinstance(node, exp.Alter):
-        return _analyze_alter(source_file, index, node, target_major)
-    if isinstance(node, exp.Command) and statement.upper().lstrip().startswith("ALTER"):
-        return [
-            StatementWarning(
-                source_file=source_file,
-                statement_index=index,
-                kind=WARNING_KIND_LOCK_RISK,
-                level=WARNING_LEVEL_MEDIUM,
-                message="ALTER 无法解析出执行算法，按 MySQL 默认行为可能为 COPY 全表重建，请人工确认。",
-            )
-        ]
+    for node_type, matches, build in _DDL_WARNING_RULES:
+        if isinstance(node, node_type) and matches(node, statement):
+            return build(source_file, index, node, statement, target_major)
     return []
 
 
@@ -471,18 +520,34 @@ def _alter_note(action: exp.Expression, target_major: str) -> str | None:
 
 def _discovery_warnings(discovery: DiscoveryResult) -> list[StatementWarning]:
     warnings: list[StatementWarning] = []
-    for message in discovery.warnings:
-        # 按 sequence gap 前缀区分跳号与目录提示，避免归错类别
-        text = f"变更集序号跳号：{message}" if message.startswith("sequence gap") else f"变更集目录提示：{message}"
+    for warning in discovery.warnings:
+        # 按 code 分派类别与级别；目录级警告统一 notice/info（M-002：不再做文本前缀嗅探）
+        kind = WARNING_KIND_NOTICE
+        level = WARNING_LEVEL_INFO
+        text = _DISCOVERY_LABELS[warning.code](warning.message)
         warnings.append(
             StatementWarning(
-                # 目录级提示无语句归属（M-002）：归到首个文件会误导定位；
-                # 相邻文件信息已由跳号消息文本自带
                 source_file="-",
                 statement_index=0,
-                kind=WARNING_KIND_NOTICE,
-                level=WARNING_LEVEL_INFO,
+                kind=kind,
+                level=level,
                 message=text,
             )
         )
     return warnings
+
+
+def _label_sequence_gap(message: str) -> str:
+    return f"变更集序号跳号：{message}"
+
+
+def _label_generic(message: str) -> str:
+    return f"变更集目录提示：{message}"
+
+
+_DISCOVERY_LABELS: dict[str, Callable[[str], str]] = {
+    CODE_SEQUENCE_GAP: _label_sequence_gap,
+    CODE_SUBDIRECTORY_SQL: _label_generic,
+    CODE_LEGACY_FILENAME: _label_generic,
+    CODE_TIMESTAMP_NUMBERING: _label_generic,
+}

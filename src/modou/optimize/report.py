@@ -10,8 +10,8 @@ from typing import Any
 from modou.exitcode import EXIT_ERROR as EXIT_ERROR
 from modou.exitcode import EXIT_OK as EXIT_OK
 from modou.report.jsonutil import dumps, one_line
+from modou.reportcommon import REPORT_VERSION, exit_code_footer, report_header
 
-REPORT_VERSION = 1
 REPORT_KIND = "optimize"
 
 STATUS_MEASURED = "measured"
@@ -35,7 +35,7 @@ def report_to_json(report: dict[str, Any]) -> dict[str, Any]:
 
 def render_text(report: dict[str, Any]) -> str:
     """生成中文优化报告，按库列出语句、发现、建议状态与副作用。"""
-    lines: list[str] = ["墨斗优化报告", "＝" * 40]
+    lines: list[str] = report_header("墨斗优化报告")
 
     lines.extend(f"环境/输入错误：{error}" for error in report.get("env_errors", []))
     lines.extend(f"输入错误：{error}" for error in report.get("input_errors", []))
@@ -82,7 +82,7 @@ def render_text(report: dict[str, Any]) -> str:
         lines.append("无可分析语句。")
 
     lines.append("")
-    lines.append(f"退出码：{report.get('exit_code', EXIT_ERROR)}（0=报告产出，2=环境或输入错误）")
+    lines.append(exit_code_footer(report.get("exit_code", EXIT_ERROR), "0=报告产出，2=环境或输入错误"))
     return "\n".join(lines)
 
 

@@ -62,6 +62,10 @@ class LiannuStructureError(Exception):
     """语句结构不满足闸门要求（多语句 / 写目标不可识别；属输入错误）。"""
 
 
+# 环境错误三元组：调用方统一按「Liannu 不可用」处理的异常集合，各消费方 except 此元组。
+LIANNU_UNAVAILABLE: tuple[type[Exception], ...] = (LiannuInvocationError, LiannuOutputError, LiannuContractError)
+
+
 @dataclass
 class LiannuRun:
     """一次外部引擎 JSON 子命令调用的结果。"""

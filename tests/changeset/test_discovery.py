@@ -58,7 +58,7 @@ def test_legacy_name_admitted_with_flag_and_warning(tmp_path: Path) -> None:
     result = discover_changeset(tmp_path, allow_legacy_names=True)
     assert result.errors == []
     assert [item.filename for item in result.items] == ["V01__a.sql", "legacy_patch.sql"]
-    assert any("legacy_patch.sql" in warn for warn in result.warnings)
+    assert any("legacy_patch.sql" in warn.message and warn.code == "legacy_filename" for warn in result.warnings)
 
 
 def test_missing_manifest_rejected(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ def test_seq_gap_warns_but_not_blocks(tmp_path: Path) -> None:
     make_changeset(tmp_path, {"V01__a.sql": "SELECT 1;", "V03__c.sql": "SELECT 3;"}, "V01__a.sql\nV03__c.sql\n")
     result = discover_changeset(tmp_path)
     assert result.errors == []
-    assert any("2" in warn for warn in result.warnings)
+    assert any(warn.code == "sequence_gap" and "2" in warn.message for warn in result.warnings)
 
 
 def test_timestamp_numbering_skips_pairwise_gap_check(tmp_path: Path) -> None:
@@ -80,16 +80,27 @@ def test_timestamp_numbering_skips_pairwise_gap_check(tmp_path: Path) -> None:
     make_changeset(tmp_path, files, "\n".join(sorted(files)) + "\n")
     result = discover_changeset(tmp_path)
     assert result.errors == []
-    assert not any(warn.startswith("sequence gap") for warn in result.warnings)
-    assert any("timestamp" in warn for warn in result.warnings)
+    assert not any(warn.code == "sequence_gap" for warn in result.warnings)
+    assert any(warn.code == "timestamp_numbering" for warn in result.warnings)
 
 
 def test_seq_gap_names_adjacent_files(tmp_path: Path) -> None:
     """小序号连续风格保留逐对检查，提示同时指认相邻两文件（M-002）。"""
     make_changeset(tmp_path, {"V01__a.sql": "SELECT 1;", "V03__c.sql": "SELECT 3;"}, "V01__a.sql\nV03__c.sql\n")
     result = discover_changeset(tmp_path)
-    gap = next(warn for warn in result.warnings if warn.startswith("sequence gap"))
-    assert "V01__a.sql" in gap and "V03__c.sql" in gap
+    gap = next(warn for warn in result.warnings if warn.code == "sequence_gap")
+    assert "V01__a.sql" in gap.message and "V03__c.sql" in gap.message
+
+
+def test_subdirectory_sql_files_warned(tmp_path: Path) -> None:
+    """子目录里的 .sql 不属于变更集，产出 code=subdirectory_sql 的警告。"""
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "V01__x.sql").write_text("SELECT 1;", encoding="utf-8")
+    make_changeset(tmp_path, {"V01__a.sql": "SELECT 1;"}, "V01__a.sql\n")
+    result = discover_changeset(tmp_path)
+    assert result.errors == []
+    warn = next(warn for warn in result.warnings if warn.code == "subdirectory_sql")
+    assert "V01__x.sql" in warn.message
 
 
 def test_manifest_ignores_comments_and_blank_lines(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ from typing import Any
 import pymysql
 import pymysql.connections
 
+from modou.db import quote_ident
 from modou.liannu import (
     LiannuContractError,
     LiannuInvocationError,
@@ -57,6 +58,7 @@ from modou.optimize.report import EXIT_ERROR, EXIT_OK, STATUS_MEASURED, STATUS_U
 from modou.optimize.sideeffects import DEFAULT_INDEX_COUNT_LIMIT, check_candidate_side_effects
 from modou.replay import env as replay_env
 from modou.replay.container import ContainerRuntimeError, ShadowMySQL
+from modou.replay.session import set_session_sql_mode
 from modou.replay.shadow_runner import run_with_shadow
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_meta
@@ -372,7 +374,7 @@ def _optimize_on_shadow(
         compat_errors = replay_env.compatibility_errors(baseline.meta, shadow_meta)
         if compat_errors:
             return _error_outcome(compat_errors)
-        _set_session_sql_mode(conn, baseline.meta.sql_mode)
+        set_session_sql_mode(conn, baseline.meta.sql_mode)
         restore_snapshot(conn, baseline, database_filter=set(involved_dbs), include_data=True)
         refresh_statistics(conn, _sampled_tables(baseline, involved_dbs))
 
@@ -449,6 +451,7 @@ def _measure_statement(
         sql,
         schema_summary,
         explain_facts={"query_cost": baseline_plan.query_cost, "table_accesses": baseline_plan.table_accesses},
+        dropped=advisor_dropped,
     )
     # AI 候选通常不带库名，归属当前语句的库；表名校验在 resolve_candidates
     for candidate in ai_candidates:
@@ -647,7 +650,7 @@ def _evidence_index_candidate(
     def drop_candidate_index() -> None:
         with conn.cursor() as cursor:
             cursor.execute(
-                f"ALTER TABLE `{_escape(db_name)}`.`{_escape(table_name)}` DROP INDEX `{_escape(index_name)}`"
+                f"ALTER TABLE {quote_ident(db_name)}.{quote_ident(table_name)} DROP INDEX {quote_ident(index_name)}"
             )
         refresh_statistics(conn, [(db_name, table_name)])
 
@@ -751,15 +754,6 @@ def _evidence_tables(baseline: Snapshot, dbs: list[str]) -> list[dict[str, Any]]
                 }
             )
     return tables
-
-
-def _set_session_sql_mode(conn: pymysql.connections.Connection, sql_mode: str) -> None:
-    with conn.cursor() as cursor:
-        cursor.execute("SET SESSION sql_mode = %s", (sql_mode,))
-
-
-def _escape(identifier: str) -> str:
-    return identifier.replace("`", "``")
 
 
 def _error_outcome(

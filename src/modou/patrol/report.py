@@ -10,8 +10,7 @@ from modou.patrol.drift import CATEGORY_LABELS, DriftReport
 from modou.patrol.slowlog import SlowlogReport
 from modou.patrol.unused_indexes import STATUS_LABELS, UnusedIndexesReport
 from modou.report.jsonutil import one_line
-
-REPORT_VERSION = 1
+from modou.reportcommon import REPORT_VERSION, exit_code_footer, report_header
 
 
 def drift_to_json(report: DriftReport) -> dict[str, Any]:
@@ -42,7 +41,7 @@ def drift_to_json(report: DriftReport) -> dict[str, Any]:
 
 
 def drift_render(report: DriftReport) -> str:
-    lines = ["墨斗漂移巡检报告", "＝" * 40]
+    lines = report_header("墨斗漂移巡检报告")
     if not report.conclusions:
         lines.append("无漂移：两份快照结构等价。")
     for db_name, conclusions in report.conclusions.items():
@@ -59,7 +58,7 @@ def drift_render(report: DriftReport) -> str:
     lines.append(
         f"汇总：新增 {report.count('added')} · 缺失 {report.count('removed')} · 定义变更 {report.count('changed')}"
     )
-    lines.append(f"退出码：{report.exit_code}（0=无漂移，1=存在漂移，2=环境或输入错误）")
+    lines.append(exit_code_footer(report.exit_code, "0=无漂移，1=存在漂移，2=环境或输入错误"))
     return "\n".join(lines)
 
 
@@ -76,7 +75,7 @@ def unused_to_json(report: UnusedIndexesReport) -> dict[str, Any]:
 
 
 def unused_render(report: UnusedIndexesReport) -> str:
-    lines = ["墨斗索引巡检报告", "＝" * 40]
+    lines = report_header("墨斗索引巡检报告")
     if report.uptime_seconds is not None:
         days = report.uptime_seconds / 86400
         lines.append(f"服务器 uptime：{report.uptime_seconds}s（约 {days:.1f} 天）；观察窗 {report.observe_days} 天")
@@ -113,7 +112,7 @@ def unused_render(report: UnusedIndexesReport) -> str:
             )
             lines.append(f"      建议：{r.drop_statement}")
     lines.append("")
-    lines.append(f"退出码：{EXIT_OK}（建议性输出不构成验收结论；2=环境或输入错误）")
+    lines.append(exit_code_footer(EXIT_OK, "建议性输出不构成验收结论；2=环境或输入错误"))
     return "\n".join(lines)
 
 
@@ -133,7 +132,7 @@ def slowlog_to_json(report: SlowlogReport) -> dict[str, Any]:
 
 
 def slowlog_render(report: SlowlogReport) -> str:
-    lines = ["墨斗慢日志聚合报告", "＝" * 40]
+    lines = report_header("墨斗慢日志聚合报告")
     skipped_note = f"；跳过 {report.skipped_lines} 条（数值损坏）" if report.skipped_lines else ""
     lines.append(f"来源：{report.source_file}；解析条目 {report.entries_parsed}{skipped_note}")
     if not report.top:
@@ -149,7 +148,7 @@ def slowlog_render(report: SlowlogReport) -> str:
     if report.workload is not None:
         lines.extend(_workload_section_lines(report.workload))
     lines.append("")
-    lines.append(f"退出码：{EXIT_OK}（建议性输出不构成验收结论；2=环境或输入错误）")
+    lines.append(exit_code_footer(EXIT_OK, "建议性输出不构成验收结论；2=环境或输入错误"))
     return "\n".join(lines)
 
 

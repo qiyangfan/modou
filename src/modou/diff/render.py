@@ -1,4 +1,4 @@
-"""diff 渲染内核：两方/三方对照共用的维度标签、渲染原语与 DDL 归一。
+"""diff 共享内核：两方/三方对照共用的差异明细模型、表维度清单、渲染原语与 DDL 归一。
 
 两方（twoway）与三方（threeway）对照共用同一套渲染文本与存在性标记，
 保证同一对象在两类报告里的口径一致；此前 twoway 寄生导入 threeway 私有
@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from modou.snapshot.model import (
@@ -18,6 +20,27 @@ from modou.snapshot.model import (
 )
 
 MISSING_MARKER = "<missing>"
+
+
+@dataclass
+class DimensionDiff:
+    """单个维度内一条差异明细：expected/actual 均为可读渲染文本。"""
+
+    dimension: str
+    path: str
+    expected: str
+    actual: str
+
+
+def existence_detail(name: str, expected_exists: bool, actual_exists: bool) -> DimensionDiff:
+    """构造「对象存在性」差异明细，两侧口径固定为 exists/<missing>。"""
+    return DimensionDiff(
+        dimension="existence",
+        path=name,
+        expected="exists" if expected_exists else MISSING_MARKER,
+        actual="exists" if actual_exists else MISSING_MARKER,
+    )
+
 
 _OBJECT_CATEGORIES: list[tuple[str, str]] = [
     # (inventory 属性, object_type)
@@ -52,7 +75,7 @@ OBJECT_TYPE_LABELS: dict[str, str] = {
 }
 
 
-def normalize_ddl(ddl: str) -> str:
+def collapse_ddl_whitespace(ddl: str) -> str:
     """归一 DDL 空白，跨版本的换行和缩进不算漂移；比较和展示使用同一文本。"""
     return " ".join(ddl.split())
 
@@ -96,6 +119,27 @@ def render_foreign_key(fk: ForeignKeyDef) -> str:
 
 def render_check(check: CheckDef) -> str:
     return f"{check.expression} enforced={check.enforced}"
+
+
+def by_name(items: list[Any]) -> dict[str, Any]:
+    """按 name 建索引，twoway/threeway 维度比较共用。"""
+    return {item.name: item for item in items}
+
+
+def table_options(table: Any) -> tuple[Any, Any, Any, Any]:
+    """表选项四元组，参与比较与渲染；顺序即 render_table_options 的展开顺序。"""
+    return (table.engine, table.collation, table.comment, table.create_options)
+
+
+# 表结构维度对照表：twoway/threeway 共用的唯一事实源。
+# (维度名, 取条目列表, 渲染函数)；条目内部再按 name 索引比较。
+# 新增对照维度只改本表，两个对照内核自动跟随（ADR-0011 同源原则）。
+TABLE_DIMENSIONS: list[tuple[str, Callable[[Any], list[Any]], Callable[[Any], str]]] = [
+    ("columns", lambda t: t.columns, render_column),
+    ("indexes", lambda t: t.indexes, render_index),
+    ("foreign_keys", lambda t: t.foreign_keys, render_foreign_key),
+    ("check_constraints", lambda t: t.check_constraints, render_check),
+]
 
 
 # 两方/三方对照的公共别名聚合：_render_* 是两个内核文件的既有调用面，集中

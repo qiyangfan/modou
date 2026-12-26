@@ -31,7 +31,8 @@ from modou.replay.splitter import split_statements
 from modou.report.opinions import attach_ai_opinions, render_opinions_section
 from modou.snapshot.capture import capture_to_file
 from modou.snapshot.export import build_catalog_from_file
-from modou.snapshot.model import Snapshot, snapshot_from_json
+from modou.snapshot.loader import load_snapshot_file
+from modou.snapshot.model import Snapshot
 from modou.verify import VerifyInputError, run_verify
 
 if TYPE_CHECKING:
@@ -241,9 +242,9 @@ def verify(
     and opinions never affect the exit code.
     """
     try:
-        baseline_snapshot = snapshot_from_json(baseline.read_text(encoding="utf-8"))
-        after_snapshot = snapshot_from_json(after.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        baseline_snapshot = load_snapshot_file(baseline, "baseline")
+        after_snapshot = load_snapshot_file(after, "after")
+    except ValueError as exc:
         typer.secho(f"cannot load snapshot files: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=EXIT_ERROR) from exc
 
@@ -655,9 +656,9 @@ def _cli_fail(message: str, cause: Exception | None = None) -> NoReturn:
 
 def _load_snapshot(path: Path, label: str) -> Snapshot:
     try:
-        return snapshot_from_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        _cli_fail(f"cannot load {label}: {exc}", exc)
+        return load_snapshot_file(path, label)
+    except ValueError as exc:
+        _cli_fail(str(exc), exc)
 
 
 def _write_json_report(path: Path, payload: dict[str, Any]) -> None:
@@ -696,13 +697,13 @@ def _patrol_live_judgments(
 
 def _patrol_offline_redundancies(snapshot: Path) -> tuple[list[IndexUsage], list[RedundantIndex], None]:
     """离线模式：快照只做冗余索引判定，无 I/O 计数故无未用判定。"""
-    from modou.patrol.unused_indexes import find_redundant_from_inventory
+    from modou.patrol.unused_indexes import find_redundancies_from_snapshot
 
     try:
-        snapshot_data = snapshot_from_json(snapshot.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        _cli_fail(f"cannot load snapshot: {exc}", exc)
-    redundancies = [r for inv in snapshot_data.databases.values() for r in find_redundant_from_inventory(inv)]
+        snapshot_data = load_snapshot_file(snapshot, "snapshot")
+    except ValueError as exc:
+        _cli_fail(str(exc), exc)
+    redundancies = find_redundancies_from_snapshot(snapshot_data)
     return [], redundancies, None
 
 

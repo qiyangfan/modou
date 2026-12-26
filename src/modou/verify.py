@@ -23,6 +23,7 @@ from modou.diff.threeway import ObjectConclusion, three_way_diff
 from modou.replay import env as replay_env
 from modou.replay.container import ContainerRuntimeError, ShadowMySQL
 from modou.replay.replay import ReplayError, replay_statements
+from modou.replay.session import set_session_sql_mode
 from modou.replay.shadow_runner import run_with_shadow
 from modou.report.render import EXIT_DIFF, EXIT_ERROR, EXIT_OK, VerifyReport, render_text, report_to_json
 from modou.snapshot.compat import unsupported_version_errors, version_series
@@ -188,7 +189,7 @@ def _verify_on_shadow_inner(
             return _outcome(EXIT_ERROR, pack=pack, errors=compat_errors)
 
         # 会话 sql_mode 对齐基线，否则同一条语句可能得到不同结果
-        _set_session_sql_mode(conn, baseline.meta.sql_mode)
+        set_session_sql_mode(conn, baseline.meta.sql_mode)
         restore_snapshot(conn, baseline, database_filter=set(requested_dbs))
     finally:
         conn.close()
@@ -196,7 +197,7 @@ def _verify_on_shadow_inner(
     # 回放用新会话：restore 会残留当前库，复用会掩盖缺少 --default-database 的错误
     conn = shadow.connect_params().connect()
     try:
-        _set_session_sql_mode(conn, baseline.meta.sql_mode)
+        set_session_sql_mode(conn, baseline.meta.sql_mode)
         if default_database is not None:
             conn.select_db(default_database)
         # split_packed 与预警序号同源（字符集前导不计入语句序号，M-005）
@@ -230,11 +231,6 @@ def _verify_on_shadow_inner(
         if conclusions:
             databases[db_name] = conclusions
     return _outcome(EXIT_DIFF if databases else EXIT_OK, pack=pack, databases=databases)
-
-
-def _set_session_sql_mode(conn: Connection, sql_mode: str) -> None:
-    with conn.cursor() as cursor:
-        cursor.execute("SET SESSION sql_mode = %s", (sql_mode,))
 
 
 def _replay_failed(pack: PackResult, error: ReplayError) -> VerifyOutcome:

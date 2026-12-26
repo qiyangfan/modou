@@ -14,17 +14,9 @@ from modou.equivalence.kernel import SideState, live_row_reader
 from modou.params import PromptFn, mask_dsn, resolve_params
 from modou.snapshot.compat import unsupported_version_errors
 from modou.snapshot.introspect import read_database_inventory, read_meta
-from modou.snapshot.model import Snapshot, snapshot_from_json
+from modou.snapshot.loader import load_snapshot_file
 
-__all__ = ["load_snapshot_file", "resolve_side"]
-
-
-def load_snapshot_file(path: Path, label: str) -> Snapshot:
-    """读取快照 JSON；格式/权限错误统一为 ValueError（表面层映射退出码 2 / 工具错误）。"""
-    try:
-        return snapshot_from_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f"cannot load {label} snapshot: {exc}") from exc
+__all__ = ["resolve_side"]
 
 
 def resolve_side(

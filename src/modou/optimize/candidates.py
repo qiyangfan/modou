@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import sqlglot
 import sqlglot.expressions as exp
 
+from modou.db import quote_ident
 from modou.snapshot.model import ColumnDef, TableDef
 from modou.snapshot.sample import TEXT_PREFIX_LENGTH
 
@@ -388,9 +389,6 @@ def build_index_ddl(candidate: IndexCandidate, columns_meta: dict[str, ColumnDef
     """生成候选索引 DDL；TEXT/BLOB 列带前缀长度。"""
     meta = columns_meta or {}
 
-    def quote(name: str) -> str:
-        return "`" + name.replace("`", "``") + "`"
-
     rendered = []
     for col in candidate.columns:
         column = meta.get(col)
@@ -400,11 +398,11 @@ def build_index_ddl(candidate: IndexCandidate, columns_meta: dict[str, ColumnDef
             ("text", "blob", "tinytext", "tinyblob", "mediumtext", "mediumblob", "longtext", "longblob")
         ):
             prefix = f"({TEXT_PREFIX_LENGTH})"
-        rendered.append(quote(col) + prefix)
+        rendered.append(quote_ident(col) + prefix)
     index_name = index_name_for_candidate(candidate.columns)
     target = (
-        quote(candidate.table)
+        quote_ident(candidate.table)
         if candidate.database is None
-        else f"{quote(candidate.database)}.{quote(candidate.table)}"
+        else f"{quote_ident(candidate.database)}.{quote_ident(candidate.table)}"
     )
-    return f"ALTER TABLE {target} ADD INDEX {quote(index_name)} ({', '.join(rendered)})"
+    return f"ALTER TABLE {target} ADD INDEX {quote_ident(index_name)} ({', '.join(rendered)})"

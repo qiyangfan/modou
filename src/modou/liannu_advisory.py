@@ -16,6 +16,10 @@ ADVISORY_UNKNOWN_RULE = "UNKNOWN"
 # 值是级别词汇本身（error/warning/info），lint 侧常量与之同词。
 EXTERNAL_LEVEL_MAP: dict[str, str] = {"error": "error", "warning": "warning", "hint": "info"}
 
+# 外部级别三档 → 打包预警三档（high/medium/info）：changeset pack 的映射，
+# 与 EXTERNAL_LEVEL_MAP 并列归位在输入侧单源，目标词汇不同是两面的真实差异。
+WARNING_LEVEL_MAP: dict[str, str] = {"error": "high", "warning": "medium", "hint": "info"}
+
 
 def skipped_rule_label(skipped: dict[str, Any]) -> str:
     """依赖缺位规则的披露文案：lint 与 optimize 共用同一模板。"""

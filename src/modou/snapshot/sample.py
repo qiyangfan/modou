@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 from decimal import Decimal
 
+from modou.db import quote_ident
 from modou.snapshot.model import IndexPart, TableDef
 
 BINARY_TAG = "$binary"
@@ -94,16 +95,12 @@ def build_full_scan_sql(database: str, table: TableDef) -> str:
 
 
 def _stable_scan_sql(database: str, table: TableDef, order_by: list[str], suffix: str) -> str:
-    """稳定序读取 SQL 的单一拼装点；库名/表名/列名经 quote 反引号转义。"""
-
-    def quote(name: str) -> str:
-        return "`" + name.replace("`", "``") + "`"
-
+    """稳定序读取 SQL 的单一拼装点；库名/表名/列名经 quote_ident 反引号转义。"""
     sample_columns = [col for col in table.columns if not col.generation_expression]
-    columns = ", ".join(quote(col.name) for col in sample_columns)
-    order = ", ".join(quote(part) + " ASC" for part in order_by)
-    db = quote(database)
-    tbl = quote(table.name)
+    columns = ", ".join(quote_ident(col.name) for col in sample_columns)
+    order = ", ".join(quote_ident(part) + " ASC" for part in order_by)
+    db = quote_ident(database)
+    tbl = quote_ident(table.name)
     return f"SELECT {columns} FROM {db}.{tbl} ORDER BY {order}{suffix}"  # noqa: S608
 
 

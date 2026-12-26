@@ -15,6 +15,7 @@ from modou.optimize.advisor import (
     build_schema_summary,
     config_from_env,
     fetch_candidates,
+    parse_candidate_content,
 )
 from modou.snapshot.model import (
     ColumnDef,
@@ -126,6 +127,57 @@ class TestFetchCandidates:
             raise OSError("network down")
 
         assert fetch_candidates(AdvisorConfig("https://x/v1", "k", "m"), "SELECT 1 FROM t", [], transport=boom) == []
+
+    def test_parse_drops_are_disclosed(self) -> None:
+        """解析层丢弃的候选必须披露原因，不允许静默消失（审查 A2）。"""
+        dropped: list[str] = []
+        content = json.dumps(
+            [
+                "not-an-object",  # 非对象条目
+                {"type": "unknown"},  # 未知类型
+                {"type": "index"},  # 缺 table/columns
+                {"type": "index", "table": "", "columns": ["a"]},  # table 为空
+                {"type": "index", "table": "t", "columns": []},  # columns 为空
+                {"type": "index", "table": "t", "columns": [1, 2]},  # 全部列名非字符串
+                {"type": "rewrite"},  # 缺 sql
+                {"type": "rewrite", "sql": "   "},  # sql 全空白
+                {"type": "index", "table": "orders", "columns": ["user_id"]},  # 合法
+            ]
+        )
+        candidates = parse_candidate_content(content, dropped=dropped)
+        assert len(candidates) == 1
+        assert candidates[0].table == "orders"
+        # 8 条丢弃各披露一条原因；原因可读且带条目序号
+        assert len(dropped) == 8
+        assert all("[item 1]" in d or "[item " in d for d in dropped)
+        assert any("not a JSON object" in d for d in dropped)
+        assert any("unknown type" in d for d in dropped)
+        assert sum("missing/empty table" in d for d in dropped) == 2
+        assert sum("missing/empty columns" in d for d in dropped) == 1
+        assert sum("no valid column names" in d for d in dropped) == 1
+        assert sum("missing/empty sql" in d for d in dropped) == 2
+        # 不传 dropped 时行为不变（向后兼容）
+        assert len(parse_candidate_content(content)) == 1
+
+    def test_unparseable_content_disclosed(self) -> None:
+        """整体不可解析时也要披露一条原因，而非静默返回空。"""
+        dropped: list[str] = []
+        assert parse_candidate_content("抱歉，我无法以 JSON 回答", dropped=dropped) == []
+        assert len(dropped) == 1
+        assert "no JSON array" in dropped[0]
+
+    def test_fetch_candidates_passes_dropped_through(self) -> None:
+        dropped: list[str] = []
+        content = json.dumps(["bad", {"type": "rewrite", "sql": "SELECT 1"}])
+
+        def fake_transport(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+            return {"choices": [{"message": {"content": content}}]}
+
+        candidates = fetch_candidates(
+            AdvisorConfig("https://x/v1", "k", "m"), "SELECT 1 FROM t", [], transport=fake_transport, dropped=dropped
+        )
+        assert len(candidates) == 1
+        assert len(dropped) == 1
 
     def test_unconfigured_never_calls_transport(self) -> None:
         calls: list[int] = []

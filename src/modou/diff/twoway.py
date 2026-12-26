@@ -6,22 +6,22 @@ patrol.drift 保留再导出以维持既有调用面。
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 from modou.diff.render import (
     _OBJECT_CATEGORIES,
     MISSING_MARKER,
-    _render_check,
-    _render_column,
-    _render_foreign_key,
-    _render_index,
+    TABLE_DIMENSIONS,
+    DimensionDiff,
     _render_table_options,
-    normalize_ddl,
+    by_name,
+    collapse_ddl_whitespace,
+    existence_detail,
+    table_options,
 )
-from modou.diff.render import OBJECT_TYPE_LABELS as OBJECT_TYPE_LABELS
-from modou.diff.threeway import DimensionDiff
+from modou.diff.render import (
+    OBJECT_TYPE_LABELS as OBJECT_TYPE_LABELS,  # 再导出：equivalence/report 与 report/render 消费
+)
 from modou.snapshot.model import DatabaseInventory, ObjectDef, TableDef
 
 CATEGORY_ADDED = "added"
@@ -92,27 +92,25 @@ def two_way_diff(baseline: DatabaseInventory | None, current: DatabaseInventory 
     return conclusions
 
 
+def _existence_conclusion(
+    db_name: str, object_type: str, name: str, b_obj: TableDef | ObjectDef | None, c_obj: TableDef | ObjectDef | None
+) -> DriftConclusion:
+    """一侧缺失的存在性结论： twoway 表与非表对象共用的卫语句出口。"""
+    return DriftConclusion(
+        database=db_name,
+        object_type=object_type,
+        object_name=name,
+        category=CATEGORY_REMOVED if c_obj is None else CATEGORY_ADDED,
+        dimensions=["existence"],
+        details=[existence_detail(name, b_obj is not None, c_obj is not None)],
+    )
+
+
 def _diff_table(db_name: str, name: str, b_table: TableDef | None, c_table: TableDef | None) -> list[DriftConclusion]:
     if b_table is None and c_table is None:
         return []
     if b_table is None or c_table is None:
-        return [
-            DriftConclusion(
-                database=db_name,
-                object_type="table",
-                object_name=name,
-                category=CATEGORY_REMOVED if c_table is None else CATEGORY_ADDED,
-                dimensions=["existence"],
-                details=[
-                    DimensionDiff(
-                        dimension="existence",
-                        path=name,
-                        expected="exists" if b_table else MISSING_MARKER,
-                        actual=MISSING_MARKER if c_table is None else "exists",
-                    )
-                ],
-            )
-        ]
+        return [_existence_conclusion(db_name, "table", name, b_table, c_table)]
     by_kind: dict[str, DriftConclusion] = {}
 
     def record(category: str, dimension: str, detail: DimensionDiff) -> None:
@@ -124,23 +122,9 @@ def _diff_table(db_name: str, name: str, b_table: TableDef | None, c_table: Tabl
             conclusion.dimensions.append(dimension)
         conclusion.details.append(detail)
 
-    dimension_specs: list[tuple[str, dict[str, Any], dict[str, Any], Callable[[Any], str]]] = [
-        ("columns", {c.name: c for c in b_table.columns}, {c.name: c for c in c_table.columns}, _render_column),
-        ("indexes", {i.name: i for i in b_table.indexes}, {i.name: i for i in c_table.indexes}, _render_index),
-        (
-            "foreign_keys",
-            {fk.name: fk for fk in b_table.foreign_keys},
-            {fk.name: fk for fk in c_table.foreign_keys},
-            _render_foreign_key,
-        ),
-        (
-            "check_constraints",
-            {ck.name: ck for ck in b_table.check_constraints},
-            {ck.name: ck for ck in c_table.check_constraints},
-            _render_check,
-        ),
-    ]
-    for dimension, b_state, c_state, render in dimension_specs:
+    for dimension, get_items, render in TABLE_DIMENSIONS:
+        b_state = by_name(get_items(b_table))
+        c_state = by_name(get_items(c_table))
         for item_name in sorted(set(b_state) | set(c_state)):
             b_item, c_item = b_state.get(item_name), c_state.get(item_name)
             if b_item == c_item:
@@ -157,8 +141,8 @@ def _diff_table(db_name: str, name: str, b_table: TableDef | None, c_table: Tabl
                 ),
             )
 
-    options_b = (b_table.engine, b_table.collation, b_table.comment, b_table.create_options)
-    options_c = (c_table.engine, c_table.collation, c_table.comment, c_table.create_options)
+    options_b = table_options(b_table)
+    options_c = table_options(c_table)
     if options_b != options_c:
         record(
             CATEGORY_CHANGED,
@@ -180,24 +164,8 @@ def _diff_definition(
     if b_obj is None and c_obj is None:
         return []
     if b_obj is None or c_obj is None:
-        return [
-            DriftConclusion(
-                database=db_name,
-                object_type=object_type,
-                object_name=name,
-                category=CATEGORY_REMOVED if c_obj is None else CATEGORY_ADDED,
-                dimensions=["existence"],
-                details=[
-                    DimensionDiff(
-                        dimension="existence",
-                        path=name,
-                        expected="exists" if b_obj else MISSING_MARKER,
-                        actual=MISSING_MARKER if c_obj is None else "exists",
-                    )
-                ],
-            )
-        ]
-    if normalize_ddl(b_obj.ddl) == normalize_ddl(c_obj.ddl):
+        return [_existence_conclusion(db_name, object_type, name, b_obj, c_obj)]
+    if collapse_ddl_whitespace(b_obj.ddl) == collapse_ddl_whitespace(c_obj.ddl):
         return []
     return [
         DriftConclusion(
@@ -210,8 +178,8 @@ def _diff_definition(
                 DimensionDiff(
                     dimension="definition",
                     path=name,
-                    expected=normalize_ddl(b_obj.ddl),
-                    actual=normalize_ddl(c_obj.ddl),
+                    expected=collapse_ddl_whitespace(b_obj.ddl),
+                    actual=collapse_ddl_whitespace(c_obj.ddl),
                 )
             ],
         )

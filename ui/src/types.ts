@@ -7,7 +7,9 @@ export type ReportKind =
   | "patrol_drift"
   | "patrol_unused_indexes"
   | "patrol_slowlog"
-  | "patrol_summary";
+  | "patrol_summary"
+  | "compare"
+  | "merge";
 
 export interface ReportMeta {
   id: string;
@@ -28,6 +30,8 @@ export const KIND_LABELS: Record<ReportKind, string> = {
   patrol_unused_indexes: "索引巡检",
   patrol_slowlog: "慢日志聚合",
   patrol_summary: "综合巡检",
+  compare: "两态等价",
+  merge: "净效果合并",
 };
 
 // AI 观点载荷；前端只读呈现。
@@ -169,4 +173,94 @@ export interface PatrolSlowlogTop {
   query_time_max: number;
   rows_examined_total: number;
   sample: string;
+}
+
+// 两态等价（report_kind = compare，契约见 docs/formats.md）：取值键为 left/right，
+// 不得复用 verify 的 expected/actual 措辞（ADR-0011）。
+export interface CompareDetail {
+  dimension: string;
+  path: string;
+  left: unknown;
+  right: unknown;
+}
+
+export interface CompareConclusion {
+  object_type: string;
+  object_name: string;
+  category: string;
+  dimensions: string[];
+  details: CompareDetail[];
+}
+
+export interface CompareDataDetail {
+  key: string;
+  kind: string;
+  left: unknown;
+  right: unknown;
+}
+
+export interface CompareTableFinding {
+  table: string;
+  scope: string;
+  anchor: string;
+  rows_left: number;
+  rows_right: number;
+  added: number;
+  removed: number;
+  changed: number;
+  truncated: boolean;
+  details: CompareDataDetail[];
+  note: string;
+}
+
+export interface CompareData {
+  exit_code: number;
+  env_errors: string[];
+  left: { kind: string; source: string };
+  right: { kind: string; source: string };
+  data_coverage: { status: string; scope: string | null; note: string };
+  summary: {
+    structure_differences: number;
+    data_differences: number;
+    databases_with_findings: number;
+  };
+  databases: Record<string, CompareConclusion[]>;
+  data: Record<string, CompareTableFinding[]>;
+}
+
+// 净效果合并（report_kind = merge，契约见 docs/formats.md）。
+export interface MergeFilteredDml {
+  source_file: string;
+  statement_index: number;
+  sql: string;
+  reason: string;
+}
+
+export interface MergeData {
+  exit_code: number;
+  env_errors: string[];
+  output: { path: string; written: boolean };
+  changeset: { dir: string; files: number; statements: number };
+  previous: { kind: string; source: string; fingerprint: string };
+  artifact: {
+    ddl_statements: number;
+    dml_statements: number;
+    databases: string[];
+    tables_created: number;
+    tables_altered: number;
+    tables_dropped: number;
+    objects_changed: number;
+  };
+  filtered_dml: MergeFilteredDml[];
+  verification: {
+    passed: boolean;
+    structure_differences: number;
+    data_differences: number;
+    data_scope: string;
+    note: string;
+    findings: {
+      databases?: Record<string, CompareConclusion[]>;
+      data?: Record<string, CompareTableFinding[]>;
+    } | null;
+  };
 }

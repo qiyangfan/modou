@@ -14,12 +14,13 @@ from modou.diff.render import (
     _DIMENSION_LABELS,
     _OBJECT_CATEGORIES,
     MISSING_MARKER,
-    _render_check,
-    _render_column,
-    _render_foreign_key,
-    _render_index,
+    TABLE_DIMENSIONS,
+    DimensionDiff,
     _render_table_options,
-    normalize_ddl,
+    by_name,
+    collapse_ddl_whitespace,
+    existence_detail,
+    table_options,
 )
 from modou.snapshot.model import (
     DatabaseInventory,
@@ -34,14 +35,6 @@ KIND_DRIFT = "historical_drift"
 
 class DiffInvariantError(Exception):
     """三方分类的内部不变量被破坏，属编程错误，必须向上抛出。"""
-
-
-@dataclass
-class DimensionDiff:
-    dimension: str
-    path: str
-    expected: str
-    actual: str
 
 
 @dataclass
@@ -164,6 +157,18 @@ def _classify(b_state: object, e_state: object, a_state: object) -> str:
     return KIND_WRONG
 
 
+def _existence_finding(
+    b_obj: TableDef | ObjectDef | None, e_obj: TableDef | ObjectDef | None, a_obj: TableDef | ObjectDef | None
+) -> tuple[str, str, list[DimensionDiff]]:
+    """一侧缺失的存在性判定： threeway 表与非表对象共用的卫语句出口。"""
+    name = e_obj.name if e_obj else (a_obj.name if a_obj else "?")
+    return (
+        _classify(b_obj is not None, e_obj is not None, a_obj is not None),
+        "existence",
+        [existence_detail(name, e_obj is not None, a_obj is not None)],
+    )
+
+
 def _table_dimension_findings(
     b_table: TableDef | None,
     e_table: TableDef | None,
@@ -176,72 +181,23 @@ def _table_dimension_findings(
         if e_table is None and a_table is None:
             # 删除符合期望，不产出结论。
             return findings
-        findings.append(
-            (
-                _classify(b_table is not None, e_table is not None, a_table is not None),
-                "existence",
-                [
-                    DimensionDiff(
-                        dimension="existence",
-                        path=e_table.name if e_table else (a_table.name if a_table else "?"),
-                        expected=MISSING_MARKER if e_table is None else "exists",
-                        actual=MISSING_MARKER if a_table is None else "exists",
-                    )
-                ],
-            )
-        )
+        findings.append(_existence_finding(b_table, e_table, a_table))
         return findings
 
-    dimension_specs: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], Callable[[Any], str]]] = []
-    # (维度名, B/E/A 状态, 渲染函数)；state 为「条目名 → 定义」
-    dimension_specs.append(
-        (
-            "columns",
-            _by_name(b_table.columns) if b_table else {},
-            _by_name(e_table.columns),
-            _by_name(a_table.columns),
-            _render_column,
-        )
-    )
-    dimension_specs.append(
-        (
-            "indexes",
-            _by_name(b_table.indexes) if b_table else {},
-            _by_name(e_table.indexes),
-            _by_name(a_table.indexes),
-            _render_index,
-        )
-    )
-    dimension_specs.append(
-        (
-            "foreign_keys",
-            _by_name(b_table.foreign_keys) if b_table else {},
-            _by_name(e_table.foreign_keys),
-            _by_name(a_table.foreign_keys),
-            _render_foreign_key,
-        )
-    )
-    dimension_specs.append(
-        (
-            "check_constraints",
-            _by_name(b_table.check_constraints) if b_table else {},
-            _by_name(e_table.check_constraints),
-            _by_name(a_table.check_constraints),
-            _render_check,
-        )
-    )
-
     # 逐条目比较 E→A，并按该条目在 B 中的状态归因；整维度比较会把「建表后漏加一列」误判为错执行
-    for dimension, b_state, e_state, a_state, render in dimension_specs:
+    for dimension, get_items, render in TABLE_DIMENSIONS:
+        b_state = by_name(get_items(b_table)) if b_table else {}
+        e_state = by_name(get_items(e_table))
+        a_state = by_name(get_items(a_table))
         for kind, detail in _classify_items(dimension, b_state, e_state, a_state, render):
             findings.append((kind, dimension, [detail]))
 
-    options_e = (e_table.engine, e_table.collation, e_table.comment, e_table.create_options)
-    options_a = (a_table.engine, a_table.collation, a_table.comment, a_table.create_options)
+    options_e = table_options(e_table)
+    options_a = table_options(a_table)
     if options_e != options_a:
         # 基线无此表时以 None 参与分类，避免把新建表的选项差异误判；
         # 例如 latin1 客户端可能导致中文注释被双重编码
-        options_b = (b_table.engine, b_table.collation, b_table.comment, b_table.create_options) if b_table else None
+        options_b = table_options(b_table) if b_table else None
         findings.append(
             (
                 _classify(options_b, options_e, options_a),
@@ -269,20 +225,8 @@ def _definition_dimension_findings(
         if e_obj is None and a_obj is None:
             # 删除符合期望，不产出结论。
             return []
-        return [
-            (
-                _classify(b_obj is not None, e_obj is not None, a_obj is not None),
-                "existence",
-                [
-                    DimensionDiff(
-                        dimension="existence",
-                        path=e_obj.name if e_obj else (a_obj.name if a_obj else "?"),
-                        expected=MISSING_MARKER if e_obj is None else "exists",
-                        actual=MISSING_MARKER if a_obj is None else "exists",
-                    )
-                ],
-            )
-        ]
+        return [_existence_finding(b_obj, e_obj, a_obj)]
+    # 快路径用原文比较，空白差异不在 threeway 定义漂移的归因范围内（展示文本才折空白）
     if e_obj.ddl == a_obj.ddl:
         return []
     b_ddl = b_obj.ddl if b_obj else None
@@ -294,16 +238,12 @@ def _definition_dimension_findings(
                 DimensionDiff(
                     dimension="definition",
                     path=e_obj.name,
-                    expected=normalize_ddl(e_obj.ddl),
-                    actual=normalize_ddl(a_obj.ddl),
+                    expected=collapse_ddl_whitespace(e_obj.ddl),
+                    actual=collapse_ddl_whitespace(a_obj.ddl),
                 )
             ],
         )
     ]
-
-
-def _by_name(items: list[Any]) -> dict[str, Any]:
-    return {item.name: item for item in items}
 
 
 def _classify_items(

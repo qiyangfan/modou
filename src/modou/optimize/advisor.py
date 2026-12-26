@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from modou.ai.client import (
@@ -99,8 +100,12 @@ def fetch_candidates(
     explain_facts: dict[str, Any] | None = None,
     transport: Transport = default_transport,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    dropped: list[str] | None = None,
 ) -> list[IndexCandidate]:
-    """未配置时返回空且不联网；已配置时调用 BYOK 端点，失败返回空清单，不阻塞报告。"""
+    """未配置时返回空且不联网；已配置时调用 BYOK 端点，失败返回空清单，不阻塞报告。
+
+    dropped 非 None 时，回复解析阶段的丢弃原因逐条追加进去（显式披露纪律，审查 A2）。
+    """
     if config is None:
         return []
     payload = build_request_payload(config, statement_sql, schema_summary, explain_facts=explain_facts)
@@ -108,49 +113,78 @@ def fetch_candidates(
         content = complete(config, payload, transport=transport, timeout_seconds=timeout_seconds)
     except AiCallError:
         return []
-    return parse_candidate_content(content)
+    return parse_candidate_content(content, dropped=dropped)
 
 
-def parse_candidate_content(content: str) -> list[IndexCandidate]:
-    """从回复中提取并解析候选；不可解析或形态不对的条目逐条丢弃。"""
+def _parse_index_item(item: dict[str, Any], position: int, note: Callable[[str], None]) -> IndexCandidate | None:
+    """解析单个 index 候选；形态不合规时披露原因并返回 None。"""
+    table = item.get("table")
+    columns = item.get("columns")
+    if not isinstance(table, str) or not table:
+        note(f"[item {position}] dropped index candidate: missing/empty table")
+        return None
+    if not isinstance(columns, list) or not columns:
+        note(f"[item {position}] dropped index candidate: missing/empty columns")
+        return None
+    normalized = [str(col) for col in columns if isinstance(col, str) and col]
+    if not normalized:
+        note(f"[item {position}] dropped index candidate: no valid column names")
+        return None
+    return IndexCandidate(
+        database=None,
+        table=table,
+        columns=normalized,
+        reason="AI 建议索引",
+        source="ai",
+        kind="index",
+    )
+
+
+def _parse_rewrite_item(item: dict[str, Any], position: int, note: Callable[[str], None]) -> IndexCandidate | None:
+    """解析单个 rewrite 候选；sql 缺失或全空白时披露原因并返回 None。"""
+    sql = item.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        note(f"[item {position}] dropped rewrite candidate: missing/empty sql")
+        return None
+    return IndexCandidate(
+        database=None,
+        table="",
+        columns=[],
+        reason="AI 改写建议",
+        source="ai",
+        kind="rewrite",
+        sql=sql.strip().rstrip(";"),
+    )
+
+
+def parse_candidate_content(content: str, *, dropped: list[str] | None = None) -> list[IndexCandidate]:
+    """从回复中提取并解析候选；不可解析或形态不对的条目逐条丢弃。
+
+    dropped 非 None 时逐条披露丢弃原因（含整体不可解析），不允许静默消失。
+    """
+
+    def note(message: str) -> None:
+        if dropped is not None:
+            dropped.append(message)
+
     items = extract_json_array(content)
     if items is None:
+        note("advisor reply has no JSON array; skipped")
         return []
+    parsers = {"index": _parse_index_item, "rewrite": _parse_rewrite_item}
     candidates: list[IndexCandidate] = []
-    for item in items:
+    for position, item in enumerate(items, start=1):
         if not isinstance(item, dict):
+            note(f"[item {position}] dropped: not a JSON object")
             continue
         kind = item.get("type")
-        if kind == "index":
-            table = item.get("table")
-            columns = item.get("columns")
-            if isinstance(table, str) and table and isinstance(columns, list) and columns:
-                normalized = [str(col) for col in columns if isinstance(col, str) and col]
-                if normalized:
-                    candidates.append(
-                        IndexCandidate(
-                            database=None,
-                            table=table,
-                            columns=normalized,
-                            reason="AI 建议索引",
-                            source="ai",
-                            kind="index",
-                        )
-                    )
-        elif kind == "rewrite":
-            sql = item.get("sql")
-            if isinstance(sql, str) and sql.strip():
-                candidates.append(
-                    IndexCandidate(
-                        database=None,
-                        table="",
-                        columns=[],
-                        reason="AI 改写建议",
-                        source="ai",
-                        kind="rewrite",
-                        sql=sql.strip().rstrip(";"),
-                    )
-                )
+        parser = parsers.get(kind) if isinstance(kind, str) else None
+        if parser is None:
+            note(f"[item {position}] dropped: unknown type {kind!r}")
+            continue
+        candidate = parser(item, position, note)
+        if candidate is not None:
+            candidates.append(candidate)
     return candidates
 
 

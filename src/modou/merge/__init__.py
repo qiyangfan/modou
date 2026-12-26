@@ -6,12 +6,12 @@ from modou.merge.report import (
     EXIT_GATE_FAILED,
     EXIT_OK,
     REPORT_KIND,
-    REPORT_VERSION,
     MergeReport,
     merge_to_json,
     render_merge_text,
 )
 from modou.merge.synthesize import FilteredDml, SynthesisResult, assemble_artifact, synthesize
+from modou.reportcommon import REPORT_VERSION
 
 __all__ = [
     "EXIT_ERROR",

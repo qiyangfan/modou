@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from modou import liannu
-from modou.liannu import LiannuInvocationError, LiannuOutputError
 
 PREFLIGHT_TIMEOUT_SECONDS = liannu.LIANNU_TIMEOUT_SECONDS
 
@@ -29,14 +28,8 @@ def preflight_sql(sql: str, executable: str) -> None:
             stdin_text=sql,
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
         )
-    except LiannuInvocationError as exc:
-        raise LiannuPreflightError(str(exc)) from exc
-    except LiannuOutputError as exc:
-        raise LiannuPreflightError(str(exc)) from exc
-
-    try:
         report = liannu.validate_check_report(run.report, require_pass_single_readonly=True)
-    except liannu.LiannuContractError as exc:
+    except liannu.LIANNU_UNAVAILABLE as exc:
         raise LiannuPreflightError(str(exc)) from exc
     verdict = report["verdict"]
     if run.returncode == 0 and verdict == "PASS":

@@ -202,6 +202,19 @@ def workload_input_from_report(
     """
     top = report.top[:max_records]
     truncated = max(0, len(report.top) - max_records)
+
+    def metric(
+        metric_id: str, coefficient: int | float, unit: str, statistic: str, source_field: str
+    ) -> dict[str, Any]:
+        return {
+            "metric_id": metric_id,
+            "value": {"coefficient": coefficient, "scale": 0},
+            "unit": unit,
+            "statistic": statistic,
+            "temporality": "window",
+            "source_field": source_field,
+        }
+
     observations = []
     for position, agg in enumerate(top):
         observations.append(
@@ -215,38 +228,10 @@ def workload_input_from_report(
                 "window": {"start": "0", "end": "1"},
                 "sql": agg.sample,
                 "metrics": [
-                    {
-                        "metric_id": "executions.count",
-                        "value": {"coefficient": agg.count, "scale": 0},
-                        "unit": "count",
-                        "statistic": "sum",
-                        "temporality": "window",
-                        "source_field": "count",
-                    },
-                    {
-                        "metric_id": "duration.execution",
-                        "value": {"coefficient": round(agg.query_time_total * 1000), "scale": 0},
-                        "unit": "ms",
-                        "statistic": "sum",
-                        "temporality": "window",
-                        "source_field": "query_time_total",
-                    },
-                    {
-                        "metric_id": "duration.execution",
-                        "value": {"coefficient": round(agg.query_time_max * 1000), "scale": 0},
-                        "unit": "ms",
-                        "statistic": "max",
-                        "temporality": "window",
-                        "source_field": "query_time_max",
-                    },
-                    {
-                        "metric_id": "rows.read",
-                        "value": {"coefficient": agg.rows_examined_total, "scale": 0},
-                        "unit": "rows",
-                        "statistic": "sum",
-                        "temporality": "window",
-                        "source_field": "rows_examined_total",
-                    },
+                    metric("executions.count", agg.count, "count", "sum", "count"),
+                    metric("duration.execution", round(agg.query_time_total * 1000), "ms", "sum", "query_time_total"),
+                    metric("duration.execution", round(agg.query_time_max * 1000), "ms", "max", "query_time_max"),
+                    metric("rows.read", agg.rows_examined_total, "rows", "sum", "rows_examined_total"),
                 ],
             }
         )

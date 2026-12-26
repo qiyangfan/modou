@@ -11,9 +11,8 @@ from modou.lint.engine import (
     Thresholds,
     lint_paths,
     lint_sql_text,
-    render_text,
-    result_to_json,
 )
+from modou.lint.report import render_text, result_to_json
 from modou.lint.rules import RULES
 
 __all__ = [

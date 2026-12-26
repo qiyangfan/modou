@@ -14,9 +14,9 @@ from modou.equivalence.kernel import (
     CompareReport,
     TableDataFinding,
 )
+from modou.reportcommon import REPORT_VERSION, exit_code_footer, report_header
 from modou.textutil import one_line as _one_line
 
-REPORT_VERSION = 1
 REPORT_KIND = "compare"
 
 SCOPE_LABELS = {None: "未对照", "full": "全表逐行", "sample": "采样行对照"}
@@ -91,7 +91,7 @@ def findings_payload(report: CompareReport) -> dict[str, Any]:
 
 def render_compare_text(report: CompareReport) -> str:
     """中文人读报告：按库分组列结论，数据面覆盖与限定语随行可见。"""
-    lines: list[str] = ["墨斗两态等价报告", "＝" * 40]
+    lines: list[str] = report_header("墨斗两态等价报告")
     lines.append(f"左态：{report.left.kind} {report.left.display}")
     lines.append(f"右态：{report.right.kind} {report.right.display}")
     coverage = report.data_coverage
@@ -116,7 +116,7 @@ def render_compare_text(report: CompareReport) -> str:
         lines.append("两态在已检查维度上等价。")
 
     lines.append("")
-    lines.append(f"退出码：{report.exit_code}（0=等价，1=存在差异，2=环境或输入错误）")
+    lines.append(exit_code_footer(report.exit_code, "0=等价，1=存在差异，2=环境或输入错误"))
     return "\n".join(lines)
 
 

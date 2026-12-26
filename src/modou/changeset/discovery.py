@@ -9,6 +9,12 @@ from pathlib import Path
 _NAME_PATTERN = re.compile(r"^V(?P<seq>\d{2,})__(?P<desc>[A-Za-z0-9_-]+)\.sql$")
 MANIFEST_NAME = "manifest.txt"
 
+# 警告类别码：pack 端按 code 分派文案，不再做文本前缀嗅探
+CODE_SUBDIRECTORY_SQL = "subdirectory_sql"
+CODE_LEGACY_FILENAME = "legacy_filename"
+CODE_TIMESTAMP_NUMBERING = "timestamp_numbering"
+CODE_SEQUENCE_GAP = "sequence_gap"
+
 # 时间戳/大序号量级：序号本身稀疏是常态，逐对跳号检查不适用（M-002）
 _TIMESTAMP_SCALE_MIN = 100_000_000
 # 日期形态序号：yyyyMMdd 或 yyyyMMddHHMMSS（19/20 开头的世纪年份）
@@ -25,13 +31,21 @@ class ChangeFile:
     description: str
 
 
+@dataclass(frozen=True)
+class DiscoveryWarning:
+    """结构化目录警告：code 供程序分派，message 供人读。"""
+
+    code: str
+    message: str
+
+
 @dataclass
 class DiscoveryResult:
     """发现结果：items 按 seq 排序（legacy 文件缀于其后按文件名排序）。"""
 
     items: list[ChangeFile] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[DiscoveryWarning] = field(default_factory=list)
 
 
 def _parse_manifest(directory: Path, errors: list[str]) -> set[str]:
@@ -69,7 +83,7 @@ def discover_changeset(directory: Path, *, allow_legacy_names: bool = False) -> 
         return result
 
     declared = _parse_manifest(directory, result.errors)
-    sql_files = _collect_sql_files(directory, result.warnings)
+    sql_files = _discover_sql_names(directory, result.warnings)
     _check_manifest_coverage(sql_files, declared, result.errors)
     numbered, legacy, seq_by_name = _build_change_files(directory, sql_files, allow_legacy_names, result)
     _check_duplicate_sequences(seq_by_name, result.errors)
@@ -80,12 +94,17 @@ def discover_changeset(directory: Path, *, allow_legacy_names: bool = False) -> 
     return result
 
 
-def _collect_sql_files(directory: Path, warnings: list[str]) -> list[str]:
+def _discover_sql_names(directory: Path, warnings: list[DiscoveryWarning]) -> list[str]:
+    """顶层 .sql 文件名清单（子目录里的 .sql 不属于变更集，只给警告）。"""
     sql_files = sorted(p.name for p in directory.glob("*.sql"))
     nested_sql = [str(p.relative_to(directory)) for p in directory.rglob("*.sql") if p.parent != directory]
     if nested_sql:
+        nested_list = ", ".join(sorted(nested_sql))
         warnings.append(
-            f"subdirectory contains .sql files that are NOT part of the changeset: {', '.join(sorted(nested_sql))}"
+            DiscoveryWarning(
+                code=CODE_SUBDIRECTORY_SQL,
+                message=f"subdirectory contains .sql files that are NOT part of the changeset: {nested_list}",
+            )
         )
     return sql_files
 
@@ -106,7 +125,12 @@ def _build_change_files(
         if match is None:
             if allow_legacy_names:
                 legacy.append(ChangeFile(directory / name, name, seq=0, description=name))
-                result.warnings.append(f"legacy filename admitted by flag (appended after numbered files): {name}")
+                result.warnings.append(
+                    DiscoveryWarning(
+                        code=CODE_LEGACY_FILENAME,
+                        message=f"legacy filename admitted by flag (appended after numbered files): {name}",
+                    )
+                )
             else:
                 result.errors.append(
                     f"filename not matching V<seq>__<desc>.sql: {name} "
@@ -128,7 +152,7 @@ def _check_duplicate_sequences(seq_by_name: dict[str, int], errors: list[str]) -
             errors.append(f"duplicate sequence number {seq}: {', '.join(sorted(names))}")
 
 
-def _check_sequence_gaps(numbered: list[ChangeFile], warnings: list[str]) -> None:
+def _check_sequence_gaps(numbered: list[ChangeFile], warnings: list[DiscoveryWarning]) -> None:
     """逐对跳号检查只服务连续小序号（真正防漏）；时间戳/日期形态跳号无信号（M-002）。"""
     if not numbered:
         return
@@ -136,13 +160,24 @@ def _check_sequence_gaps(numbered: list[ChangeFile], warnings: list[str]) -> Non
         _DATE_LIKE_SEQ.match(str(item.seq)) for item in numbered
     ):
         warnings.append(
-            "timestamp-style numbering detected; per-pair sequence gap check skipped "
-            "(sparse sequence numbers are expected in this style)"
+            DiscoveryWarning(
+                code=CODE_TIMESTAMP_NUMBERING,
+                message=(
+                    "timestamp-style numbering detected; per-pair sequence gap check skipped "
+                    "(sparse sequence numbers are expected in this style)"
+                ),
+            )
         )
         return
     name_by_seq = {item.seq: item.filename for item in numbered}
     for prev, curr in itertools.pairwise(item.seq for item in numbered):
         if curr - prev > 1:
             warnings.append(
-                f"sequence gap: {prev} -> {curr} (missing {prev + 1}): {name_by_seq[prev]} -> {name_by_seq[curr]}"
+                DiscoveryWarning(
+                    code=CODE_SEQUENCE_GAP,
+                    message=(
+                        f"sequence gap: {prev} -> {curr} (missing {prev + 1}): "
+                        f"{name_by_seq[prev]} -> {name_by_seq[curr]}"
+                    ),
+                )
             )

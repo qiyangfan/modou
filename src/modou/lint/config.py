@@ -28,16 +28,17 @@ class LintConfig:
 def _parse_threshold(raw: dict[str, Any], key: str, path: Path) -> int:
     """读取正整数阈值；布尔、非整浮点、负值和非数值都拒绝。"""
     value = raw.get(key, getattr(Thresholds, key))
+    invalid = f"[lint].thresholds.{key} must be a positive integer in {path}"
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        raise LintConfigError(f"[lint].thresholds.{key} must be a positive integer in {path}")
+        raise LintConfigError(invalid)
     if isinstance(value, float) and not value.is_integer():
-        raise LintConfigError(f"[lint].thresholds.{key} must be a positive integer in {path}")
+        raise LintConfigError(invalid)
     try:
         number = int(value)
     except (TypeError, ValueError) as exc:
-        raise LintConfigError(f"[lint].thresholds.{key} must be a positive integer in {path}") from exc
+        raise LintConfigError(invalid) from exc
     if number < 1:
-        raise LintConfigError(f"[lint].thresholds.{key} must be a positive integer in {path}")
+        raise LintConfigError(invalid)
     return number
 
 
