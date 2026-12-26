@@ -33,7 +33,7 @@
     "eslint": "^10.17.0",
     "jscpd": "^5.4.3",
     "jsdom": "^31.3.0",
-    "knip": "^6.46.1",
+    "knip": "^6.57.0",
     "markdownlint-cli2": "^0.24.1",
     "prettier": "^3.10.3",
     "size-limit": "^14.3.0",
