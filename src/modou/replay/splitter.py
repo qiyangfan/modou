@@ -12,7 +12,7 @@ _DELIMITER_KEYWORD = "delimiter"
 # 整语句级版本条件包装：前导只允许空白与行注释，代码内容必须是单一 /*!NNNNNN … */ 包装。
 # 语句内嵌的版本注释不在匹配范围（前导组只收空白/注释行，包装必须延伸到语句末尾）。
 _VERSION_WRAPPER_PATTERN = re.compile(
-    r"^(?P<prefix>(?:\s+|(?:--|#)[^\n]*\n)*)/\*!(?P<gate>\d{5,6})\s*(?P<inner>.*?)\*/\s*$",
+    r"^(?P<prefix>(?:\s|(?:--|#)[^\n]*\n)*)/\*!(?P<gate>\d{5,6})\s*(?P<inner>.*?)\*/\s*$",
     re.DOTALL,
 )
 

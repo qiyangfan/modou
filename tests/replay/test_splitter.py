@@ -1,5 +1,8 @@
 """语句切分器测试：字符串、注释与 DELIMITER 边界。"""
 
+import subprocess
+import sys
+
 from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
 
 
@@ -24,6 +27,25 @@ def test_unwrap_allows_leading_comment_lines() -> None:
     assert gate == 50700
     assert inner.startswith("-- 对齐排序规则")
     assert "ALTER TABLE t MODIFY COLUMN c INT" in inner
+
+
+def test_unwrap_plain_input_with_long_whitespace_prefix_finishes_promptly() -> None:
+    """近似包装但不是包装的长前导空白，不应触发指数级回溯。"""
+    statement = " " * 32 + "SELECT 1"
+    result = subprocess.run(  # noqa: S603 -- 固定解释器与脚本，SQL 只作为参数传入
+        [
+            sys.executable,
+            "-c",
+            "from modou.replay.splitter import unwrap_version_conditional; import sys; "
+            "sql = sys.argv[1]; assert unwrap_version_conditional(sql) == (sql, None)",
+            statement,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_unwrap_leaves_plain_statement_alone() -> None:
