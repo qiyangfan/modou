@@ -325,6 +325,49 @@ class TestDataFace:
         assert report.data_coverage.scope == "sample"
         assert report.data == {}
 
+    def test_truncated_snapshot_sample_matches_same_live_primary_key_range(self) -> None:
+        snapshot_inventory = _inventory()
+        _sample(
+            snapshot_inventory.tables["orders"],
+            ["id"],
+            [[1], [2]],
+            method="primary_key_asc_row_limit_reached",
+        )
+        live = _live_side(
+            [_inventory()],
+            {("shop", "orders"): TableRows(columns=["id"], rows=[[1], [2], [3]], anchor="primary_key", source="full")},
+        )
+
+        report = compare_states(_snapshot_side(_snapshot(snapshot_inventory)), live, with_data=True)
+
+        assert report.exit_code == 0
+        assert report.data_coverage.scope == "sample"
+        assert report.data == {}
+
+    def test_truncated_snapshot_sample_still_reports_changes_inside_sample_range(self) -> None:
+        snapshot_inventory = _inventory()
+        _sample(
+            snapshot_inventory.tables["orders"],
+            ["id"],
+            [[1], [2]],
+            method="primary_key_asc_row_limit_reached",
+        )
+        live = _live_side(
+            [_inventory()],
+            {
+                ("shop", "orders"): TableRows(
+                    columns=["id"], rows=[[1], [99], [100]], anchor="primary_key", source="full"
+                )
+            },
+        )
+
+        report = compare_states(_snapshot_side(_snapshot(snapshot_inventory)), live, with_data=True)
+
+        assert report.exit_code == 1
+        finding = report.data["shop"][0]
+        assert finding.added == 1 and finding.removed == 1
+        assert finding.scope == "sample"
+
     def test_row_added_removed_changed_counts(self) -> None:
         """主键锚点：增删改分计数，任一差异即退出码 1。"""
         left = _inventory()

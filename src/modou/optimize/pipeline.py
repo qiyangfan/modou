@@ -306,7 +306,7 @@ def run_optimize(
         if gate_input_errors or gate_env_errors:
             return _error_outcome(gate_env_errors, input_errors=gate_input_errors, external=external)
 
-    involved_dbs = sorted({analysis.database for analysis in analyses if analysis.database})
+    involved_dbs = _involved_databases(analyses)
     tables_map = {db: baseline.databases[db].tables for db in involved_dbs if db in baseline.databases}
 
     if shadow is not None:
@@ -347,6 +347,15 @@ def run_optimize(
         # 容器拉起失败是环境错误；body 内无 start/close 路径，CRE 不会从这里产生
         return _error_outcome([f"shadow container failed: {exc}"], external=external)
     return run_with_shadow(lambda: started, body, keep_container=keep_container)
+
+
+def _involved_databases(analyses: list[StatementAnalysis]) -> list[str]:
+    """返回语句主库与所有引用库，供影子恢复和报告使用。"""
+    databases = {analysis.database for analysis in analyses if analysis.database}
+    databases.update(
+        database for analysis in analyses for database, _ in analysis.referenced_tables if database is not None
+    )
+    return sorted(databases)
 
 
 def _guard_shadow_call(call: Callable[[], OptimizeOutcome]) -> OptimizeOutcome:
@@ -457,21 +466,18 @@ def _measure_statement(
     for candidate in ai_candidates:
         if candidate.kind == "index" and candidate.database is None and analysis.database is not None:
             candidate.database = analysis.database
-    # AI 索引候选也受每语句上限约束；上限约束的是影子实证成本
-    kept_ai: list[IndexCandidate] = []
-    ai_index_count = 0
-    for candidate in ai_candidates:
-        if candidate.kind == "index":
-            if ai_index_count >= MAX_CANDIDATES_PER_STATEMENT:
-                advisor_dropped.append(
-                    f"ai candidate index on {candidate.database}.{candidate.table} dropped: "
-                    f"per-statement candidate limit {MAX_CANDIDATES_PER_STATEMENT} reached"
-                )
-                continue
-            ai_index_count += 1
-        kept_ai.append(candidate)
-    suggestions, dropped = resolve_candidates([*analysis.candidates, *kept_ai], tables_map)
+    suggestions, dropped = resolve_candidates([*analysis.candidates, *ai_candidates], tables_map)
     advisor_dropped.extend(dropped)
+    if len(suggestions) > MAX_CANDIDATES_PER_STATEMENT:
+        advisor_dropped.extend(
+            [
+                f"{suggestion['source']} candidate {suggestion['kind']} on "
+                f"{suggestion['database'] or suggestion['table']} dropped: "
+                f"per-statement candidate limit {MAX_CANDIDATES_PER_STATEMENT} reached"
+                for suggestion in suggestions[MAX_CANDIDATES_PER_STATEMENT:]
+            ]
+        )
+        suggestions = suggestions[:MAX_CANDIDATES_PER_STATEMENT]
     kept, env_failed = _gate_rewrite_candidates(suggestions, liannu_bin=liannu_bin, advisor_dropped=advisor_dropped)
     measured = _measure_candidates(
         conn, analysis, kept, env_failed, tables_map, index_count_limit, actual_before, baseline_plan
@@ -699,18 +705,16 @@ def _evidence_rewrite_candidate(
     suggestion: dict[str, Any],
     result: dict[str, Any],
 ) -> dict[str, Any]:
-    """只用 EXPLAIN 评估改写语句，与基线代价对比；不执行改写。"""
+    """只取得改写语句的计划；没有结果等价证据时不得宣称实测提升。"""
     try:
         after_plan = explain_json(conn, suggestion["content"])
     except (pymysql.err.MySQLError, ValueError) as exc:
         result["status"] = STATUS_UNVERIFIED
         result["reason"] = f"改写语句无法在影子库取得执行计划：{exc}"
         return result
-    status, reason, improvement = judge_improvement(result["cost_before"], after_plan.query_cost)
     result.update(
-        status=status,
-        reason=reason,
-        improvement_pct=improvement,
+        status=STATUS_UNVERIFIED,
+        reason="改写只取得 EXPLAIN 计划，未证明与原语句结果等价",
         cost_after=after_plan.query_cost,
         rows_after=after_plan.table_accesses,
     )

@@ -76,13 +76,29 @@ async function renderEntry(): Promise<HTMLElement> {
   return requireApp();
 }
 
+function resetEntry(): void {
+  document.body.replaceChildren();
+  document.body.innerHTML = '<div id="app"></div>';
+  vi.unstubAllGlobals();
+  vi.resetModules(); // index.ts 模块级 main() 只在首次求值运行，每个用例重置模块表
+}
+
+function okResponse(body: unknown): unknown {
+  return { ok: true, status: 200, json: async () => body };
+}
+
+function lintPayload(id: string, hits: number): unknown {
+  return {
+    id,
+    kind: "lint",
+    version: 1,
+    source: `${id}.json`,
+    data: { summary: { hits }, hits: [] },
+  };
+}
+
 describe("index entry", () => {
-  beforeEach(() => {
-    document.body.replaceChildren();
-    document.body.innerHTML = '<div id="app"></div>';
-    vi.unstubAllGlobals();
-    vi.resetModules(); // index.ts 模块级 main() 只在首次求值运行，每个用例重置模块表
-  });
+  beforeEach(resetEntry);
 
   it("renders sidebar items and first report from object-shaped list", async () => {
     stubFetchBodies(firstReportQueue);
@@ -117,5 +133,40 @@ describe("index entry", () => {
     await new Promise((r) => setTimeout(r, 0));
     // fetch 次数 = 列表 + a + b，回到 a 不再请求
     expect(vi.mocked(fetch).mock.calls.length).toBe(3);
+  });
+});
+
+describe("stale report responses", () => {
+  beforeEach(resetEntry);
+
+  it("keeps the newest selection when an older response arrives later", async () => {
+    let resolveA: (value: unknown) => void = () => {};
+    const list = {
+      reports: [
+        { id: "a", kind: "lint", version: 1, source: "a.json" },
+        { id: "b", kind: "lint", version: 1, source: "b.json" },
+      ],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okResponse(list))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveA = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(okResponse(lintPayload("b", 5)));
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await renderEntry();
+    const items = app.querySelectorAll<HTMLElement>(".report-item");
+    items[1].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.querySelector("main")?.textContent).toContain("命中 5 条");
+    resolveA(okResponse(lintPayload("a", 1)));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.querySelector("main")?.textContent).toContain("命中 5 条");
+    expect(app.querySelector("main")?.textContent).not.toContain("命中 1 条");
+    expect(items[1].classList.contains("active")).toBe(true);
   });
 });

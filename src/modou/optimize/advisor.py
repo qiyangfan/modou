@@ -44,7 +44,8 @@ def build_schema_summary(snapshot: Snapshot, databases: set[str]) -> list[dict[s
                         f"{col.name} {col.column_type}{'' if col.nullable else ' NOT NULL'}" for col in table.columns
                     ],
                     "indexes": [
-                        f"{index.name}{' UNIQUE' if index.unique else ''} "
+                        f"{index.name}{' UNIQUE' if index.unique else ''}"
+                        f"{' INVISIBLE' if not index.visible else ''} "
                         + "("
                         + ", ".join(part.column for part in index.parts if part.column)
                         + ")"
@@ -126,10 +127,10 @@ def _parse_index_item(item: dict[str, Any], position: int, note: Callable[[str],
     if not isinstance(columns, list) or not columns:
         note(f"[item {position}] dropped index candidate: missing/empty columns")
         return None
-    normalized = [str(col) for col in columns if isinstance(col, str) and col]
-    if not normalized:
-        note(f"[item {position}] dropped index candidate: no valid column names")
+    if any(not isinstance(col, str) or not col for col in columns):
+        note(f"[item {position}] dropped index candidate: invalid column name")
         return None
+    normalized = list(columns)
     return IndexCandidate(
         database=None,
         table=table,

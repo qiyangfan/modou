@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, overload
 
 from modou.exitcode import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK
@@ -28,6 +30,21 @@ _MAX_TOP = 3
 
 class SummaryInputError(Exception):
     """输入不可读、缺信号或 report_kind 错位，映射退出码 2。"""
+
+
+def load_report_file(path: str | Path, signal: str) -> dict[str, Any]:
+    """读取单份报告 JSON，并保证顶层是对象，供 CLI 与 MCP 共用。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SummaryInputError(f"cannot load {signal} report: {exc}") from exc
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SummaryInputError(f"cannot load {signal} report: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise SummaryInputError(f"{signal} report must be a JSON object")
+    return loaded
 
 
 def summarize_reports(
@@ -154,7 +171,10 @@ def _exit_code(report: dict[str, Any], signal: str) -> int:
     value = report.get("exit_code", 0)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
         raise SummaryInputError(f"{signal} report exit_code must be an integer, got {value!r}")
-    return int(value)
+    code = int(value)
+    if code not in {EXIT_OK, EXIT_FINDINGS, EXIT_ERROR}:
+        raise SummaryInputError(f"{signal} report exit_code must be 0, 1, or 2, got {value!r}")
+    return code
 
 
 def summarize_render(report: dict[str, Any]) -> str:

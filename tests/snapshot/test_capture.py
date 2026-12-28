@@ -60,7 +60,7 @@ class TestCaptureToFile:
         """采集结果写入文件且与返回值一致；连接必须关闭。"""
         conn = _FakeConnection()
         expected = Snapshot(
-            format_version=2,
+            format_version=3,
             tool_version="t",
             captured_at="c",
             meta=_meta(),

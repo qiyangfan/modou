@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -589,22 +588,22 @@ def _register_patrol_summarize(mcp: FastMCP, command_help: dict[str, str]) -> No
     ) -> dict[str, Any]:
         """Cross-signal patrol digest from existing reports. AI narrative when BYOK env is set."""
         from modou.ai.lane_patrol import narrativize
-        from modou.patrol.summary import SummaryInputError, summarize_reports
+        from modou.patrol.summary import SummaryInputError, load_report_file, summarize_reports
         from modou.report.opinions import attach_ai_opinions
 
-        def _load(path: str | None) -> dict[str, Any] | None:
+        def _load(signal: str, path: str | None) -> dict[str, Any] | None:
             if path is None:
                 return None
             try:
-                return dict(json.loads(Path(path).read_text(encoding="utf-8")))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise ToolError(f"cannot load patrol report: {exc}") from exc
+                return load_report_file(path, signal)
+            except SummaryInputError as exc:
+                raise ToolError(str(exc)) from exc
 
         try:
             report = summarize_reports(
-                _load(drift),
-                _load(unused),
-                _load(slowlog),
+                _load("drift", drift),
+                _load("unused", unused),
+                _load("slowlog", slowlog),
                 inputs={"drift": drift, "unused": unused, "slowlog": slowlog},
             )
         except SummaryInputError as exc:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from modou.patrol.summary import SummaryInputError, summarize_render, summarize_reports
+from modou.patrol.summary import SummaryInputError, load_report_file, summarize_render, summarize_reports
 
 
 def _drift(exit_code: int = 1) -> dict:
@@ -124,6 +124,10 @@ class TestSummarizeReports:
         report = summarize_reports(None, _unused(), None)
         assert report["exit_code"] == 0
 
+    def test_invalid_exit_code_is_rejected(self) -> None:
+        with pytest.raises(SummaryInputError, match="0, 1, or 2"):
+            summarize_reports(None, {**_unused(), "exit_code": -1}, None)
+
 
 class TestSummarizeRender:
     def test_renders_signals_and_exit(self) -> None:
@@ -131,3 +135,10 @@ class TestSummarizeRender:
         assert "墨斗综合巡检报告" in text
         assert "漂移" in text and "未用" in text and "慢日志" in text
         assert "退出码：1" in text
+
+
+def test_load_report_file_rejects_non_object_json(tmp_path) -> None:
+    path = tmp_path / "null.json"
+    path.write_text("null", encoding="utf-8")
+    with pytest.raises(SummaryInputError, match="must be a JSON object"):
+        load_report_file(path, "drift")

@@ -107,6 +107,22 @@ def test_missing_execution_table_not_created() -> None:
     assert conclusions[0].dimensions == ["existence"]
 
 
+def test_missing_execution_empty_database_not_created() -> None:
+    conclusions = three_way_diff(None, db(), None)
+
+    assert object_kind_names(conclusions) == {("appdb", "database", "appdb")}
+    assert conclusions[0].kind == KIND_MISSING
+    assert conclusions[0].dimensions == ["existence"]
+
+
+def test_unexpected_empty_database_is_historical_drift() -> None:
+    conclusions = three_way_diff(None, None, db())
+
+    assert object_kind_names(conclusions) == {("appdb", "database", "appdb")}
+    assert conclusions[0].kind == KIND_DRIFT
+    assert conclusions[0].dimensions == ["existence"]
+
+
 # ── 错执行：索引列序建错 ─────────────────────────────────────────────────
 
 

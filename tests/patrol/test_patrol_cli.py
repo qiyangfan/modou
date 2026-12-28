@@ -4,16 +4,37 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from modou.cli import app
-from modou.snapshot.model import snapshot_to_json
+from modou.snapshot.model import DatabaseInventory, snapshot_to_json
 from tests.optimize.conftest import make_orders_table, make_snapshot
 
 runner = CliRunner()
 
 
 class TestDriftCli:
+    def test_selected_database_does_not_report_unselected_baseline_database_removed(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        baseline = make_snapshot(with_sample=False)
+        baseline.databases["other"] = DatabaseInventory(name="other", charset="utf8mb4", collation="")
+        current = make_snapshot(with_sample=False)
+        baseline_file = tmp_path / "before.json"
+        baseline_file.write_text(snapshot_to_json(baseline), encoding="utf-8")
+
+        monkeypatch.setattr("modou.cli.resolve_params", lambda *args, **kwargs: object())
+        monkeypatch.setattr("modou.snapshot.introspect.capture_snapshot", lambda *args: current)
+
+        result = runner.invoke(
+            app,
+            ["patrol", "drift", "--baseline", str(baseline_file), "--dsn", "mysql://test", "-d", "shop"],
+        )
+
+        assert result.exit_code == 0
+        assert "other" not in result.output
+
     def test_drift_exit_1_with_findings(self, tmp_path) -> None:
         before = make_snapshot(with_sample=False)
         after = make_snapshot(with_sample=False)
@@ -90,6 +111,32 @@ class TestUnusedIndexesCli:
     def test_dsn_requires_database(self, tmp_path) -> None:
         result = runner.invoke(app, ["patrol", "unused-indexes", "--dsn", "mysql://u:p@127.0.0.1:3306"])
         assert result.exit_code == 2
+
+    def test_dsn_and_snapshot_combine_live_usage_with_snapshot_redundancy(self, tmp_path, monkeypatch) -> None:
+        table = make_orders_table(with_sample=False)
+        from modou.snapshot.model import IndexDef, IndexPart
+
+        table.indexes.extend(
+            [
+                IndexDef("idx_user", False, [IndexPart(1, "user_id", None, "A", None)]),
+                IndexDef(
+                    "idx_user_amount",
+                    False,
+                    [IndexPart(1, "user_id", None, "A", None), IndexPart(2, "amount", None, "A", None)],
+                ),
+            ]
+        )
+        snapshot = tmp_path / "snap.json"
+        snapshot.write_text(snapshot_to_json(make_snapshot(with_sample=False, tables=[table])), encoding="utf-8")
+        monkeypatch.setattr("modou.cli._patrol_live_judgments", lambda *args: ([], [], None, 10))
+
+        result = runner.invoke(
+            app,
+            ["patrol", "unused-indexes", "--dsn", "mysql://u:p@127.0.0.1:3306", "--snapshot", str(snapshot)],
+        )
+
+        assert result.exit_code == 0
+        assert "DROP INDEX `idx_user`" in result.output
 
     def test_report_json(self, tmp_path) -> None:
         table = make_orders_table(with_sample=False)
@@ -168,6 +215,16 @@ class TestPatrolSummarizeCli:
         result = runner.invoke(app, ["patrol", "summarize", "--drift", str(wrong)])
         assert result.exit_code == 2
         assert "report_kind" in result.output
+
+    @pytest.mark.parametrize("content", ["1", '"text"', "[]"])
+    def test_non_object_json_input_exits_two(self, tmp_path, content: str) -> None:
+        invalid_shape = tmp_path / "not-an-object.json"
+        invalid_shape.write_text(content, encoding="utf-8")
+
+        result = runner.invoke(app, ["patrol", "summarize", "--drift", str(invalid_shape)])
+
+        assert result.exit_code == 2
+        assert "must be a JSON object" in result.output
 
     def test_digest_without_ai_has_no_opinions(self, tmp_path, monkeypatch) -> None:
         for key in ("MOUDO_AI_BASE_URL", "MOUDO_AI_API_KEY", "MOUDO_AI_MODEL"):

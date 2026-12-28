@@ -7,9 +7,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+
+import sqlglot
+from sqlglot.tokenizer_core import TokenType
 
 from modou.snapshot.model import (
     CheckDef,
@@ -76,8 +80,29 @@ OBJECT_TYPE_LABELS: dict[str, str] = {
 
 
 def collapse_ddl_whitespace(ddl: str) -> str:
-    """归一 DDL 空白，跨版本的换行和缩进不算漂移；比较和展示使用同一文本。"""
-    return " ".join(ddl.split())
+    """折叠 SQL 词法单元之间的空白，保留字符串、标识符和注释原文。"""
+    try:
+        tokens = sqlglot.tokenize(ddl, read="mysql")
+    except sqlglot.errors.TokenError:
+        # 无法可靠识别字符串边界时保留原文，避免把内容变化误判为等价。
+        return ddl
+
+    protected = [
+        (token.start, token.end + 1)
+        for token in tokens
+        if token.token_type in (TokenType.STRING, TokenType.IDENTIFIER, TokenType.COMMENT)
+    ]
+    if not protected:
+        return " ".join(ddl.split())
+
+    normalized: list[str] = []
+    cursor = 0
+    for start, end in protected:
+        normalized.append(re.sub(r"\s+", " ", ddl[cursor:start]))
+        normalized.append(ddl[start:end])
+        cursor = end
+    normalized.append(re.sub(r"\s+", " ", ddl[cursor:]))
+    return "".join(normalized)
 
 
 def render_table_options(options: tuple[Any, ...]) -> str:
@@ -99,7 +124,8 @@ def render_column(column: ColumnDef) -> str:
 def render_index(index: IndexDef) -> str:
     parts = ",".join(render_index_part(part) for part in index.parts)
     uniqueness = "unique" if index.unique else "index"
-    return f"{uniqueness}({parts})"
+    visibility = " invisible" if not index.visible else ""
+    return f"{uniqueness}{visibility}({parts})"
 
 
 def render_index_part(part: IndexPart) -> str:
@@ -114,7 +140,8 @@ def render_index_part(part: IndexPart) -> str:
 
 
 def render_foreign_key(fk: ForeignKeyDef) -> str:
-    return f"{fk.columns}->{fk.ref_table}.{fk.ref_columns} on_update={fk.on_update} on_delete={fk.on_delete}"
+    database = f"{fk.ref_database}." if fk.ref_database else ""
+    return f"{fk.columns}->{database}{fk.ref_table}.{fk.ref_columns} on_update={fk.on_update} on_delete={fk.on_delete}"
 
 
 def render_check(check: CheckDef) -> str:

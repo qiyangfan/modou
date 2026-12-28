@@ -35,12 +35,14 @@ def json_safe_value(value: object) -> object:
         return value.isoformat()
     if isinstance(value, datetime.timedelta):
         # MySQL TIME 可为负、可带小数秒，pymysql 以 timedelta 返回
-        total_seconds = value.days * 86400 + value.seconds
-        sign = "-" if total_seconds < 0 else ""
-        hours, remainder = divmod(abs(total_seconds), 3600)
+        total_microseconds = ((value.days * 86400 + value.seconds) * 1_000_000) + value.microseconds
+        sign = "-" if total_microseconds < 0 else ""
+        absolute_microseconds = abs(total_microseconds)
+        total_seconds, microseconds = divmod(absolute_microseconds, 1_000_000)
+        hours, remainder = divmod(total_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
         base = f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}"
-        return f"{base}.{value.microseconds:06d}" if value.microseconds else base
+        return f"{base}.{microseconds:06d}" if microseconds else base
     if isinstance(value, (set, frozenset)):
         return ",".join(sorted(str(item) for item in value))
     return str(value)

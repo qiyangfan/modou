@@ -123,6 +123,31 @@ class TestRedundantOffline:
         redundancies = find_redundant_from_inventory(inv)
         assert all(r.redundant_index != "uk_a" for r in redundancies)
 
+    def test_duplicate_unique_index_is_never_suggested_for_drop(self) -> None:
+        inv = _inv([_table(indexes=[_idx("a_unique", ["user_id"], unique=True), _idx("z_plain", ["user_id"])])])
+
+        redundancies = find_redundant_from_inventory(inv)
+
+        assert [(item.redundant_index, item.dominant_index) for item in redundancies] == [("z_plain", "a_unique")]
+
+    def test_different_index_directions_are_not_duplicates(self) -> None:
+        table = _table(
+            indexes=[
+                IndexDef(
+                    "idx_asc_desc",
+                    False,
+                    [IndexPart(1, "user_id", None, "A", None), IndexPart(2, "b", None, "D", None)],
+                ),
+                IndexDef(
+                    "idx_asc_asc",
+                    False,
+                    [IndexPart(1, "user_id", None, "A", None), IndexPart(2, "b", None, "A", None)],
+                ),
+            ]
+        )
+
+        assert find_redundant_from_inventory(_inv([table])) == []
+
     def test_pair_function_contract(self) -> None:
         """三情形与 optimize 侧共享同一实现（防两处漂移）。"""
         pool = [IndexView("a", ["x"], False, False), IndexView("b", ["x", "y"], False, False)]

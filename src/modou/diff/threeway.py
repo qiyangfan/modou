@@ -57,6 +57,21 @@ def three_way_diff(
     actual: DatabaseInventory | None,
 ) -> list[ObjectConclusion]:
     """对单个库做三方对比，返回全部结论（按 对象 × 类别 聚合）。"""
+    if (expected is None and actual is not None and _is_empty_database(actual)) or (
+        actual is None and expected is not None and _is_empty_database(expected)
+    ):
+        anchor = expected or baseline or actual
+        db_name = anchor.name if anchor else "?"
+        return [
+            ObjectConclusion(
+                database=db_name,
+                object_type="database",
+                object_name=db_name,
+                kind=_classify(baseline is not None, expected is not None, actual is not None),
+                dimensions=["existence"],
+                details=[existence_detail(db_name, expected is not None, actual is not None)],
+            )
+        ]
     anchor = expected or baseline or actual
     db_name = anchor.name if anchor else "?"
     conclusions: list[ObjectConclusion] = []
@@ -114,6 +129,10 @@ def three_way_diff(
             )
         )
     return conclusions
+
+
+def _is_empty_database(inventory: DatabaseInventory) -> bool:
+    return not any(getattr(inventory, attr) for attr, _ in _OBJECT_CATEGORIES)
 
 
 def _diff_object(

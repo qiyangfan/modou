@@ -16,6 +16,7 @@ from typing import Any
 
 from modou.diff.twoway import DriftConclusion, two_way_diff
 from modou.snapshot.model import (
+    SAMPLE_METHOD_ROW_LIMIT_REACHED,
     DatabaseInventory,
     Snapshot,
     SnapshotMeta,
@@ -223,6 +224,9 @@ def _compare_data(
             if left_rows is None or right_rows is None:
                 skipped += 1
                 continue
+            left_rows, right_rows = _align_sampled_rows(
+                left_inv.tables[table_name], right_inv.tables[table_name], left_rows, right_rows
+            )
             finding = _compare_table(
                 db_name, left_inv.tables[table_name], right_inv.tables[table_name], left_rows, right_rows
             )
@@ -237,6 +241,25 @@ def _compare_data(
         return {}, _not_examined(structure, reason=reason)
     note = f"{compared} 张表已对照，{skipped} 张缺数据证据未对照" if skipped else ""
     return findings, DataCoverage(status=COVERAGE_COMPARED, scope=SCOPE_FULL if all_full else SCOPE_SAMPLE, note=note)
+
+
+def _align_sampled_rows(
+    left_table: TableDef, right_table: TableDef, left_rows: TableRows, right_rows: TableRows
+) -> tuple[TableRows, TableRows]:
+    """将实时全表读取截到另一侧被截断的确定性主键样本范围。"""
+    if left_rows.source == SOURCE_SAMPLE and right_rows.source == SOURCE_FULL:
+        sample = left_table.sample
+        if sample is not None and sample.method == SAMPLE_METHOD_ROW_LIMIT_REACHED:
+            right_rows = _limit_sample_rows(right_rows, sample.sampled_rows)
+    elif right_rows.source == SOURCE_SAMPLE and left_rows.source == SOURCE_FULL:
+        sample = right_table.sample
+        if sample is not None and sample.method == SAMPLE_METHOD_ROW_LIMIT_REACHED:
+            left_rows = _limit_sample_rows(left_rows, sample.sampled_rows)
+    return left_rows, right_rows
+
+
+def _limit_sample_rows(rows: TableRows, limit: int) -> TableRows:
+    return TableRows(columns=rows.columns, rows=rows.rows[:limit], anchor=rows.anchor, source=SOURCE_SAMPLE)
 
 
 def _not_examined(structure: dict[str, list[DriftConclusion]], *, reason: str) -> DataCoverage:

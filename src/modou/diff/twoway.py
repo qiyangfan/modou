@@ -48,6 +48,22 @@ class DriftConclusion:
 
 def two_way_diff(baseline: DatabaseInventory | None, current: DatabaseInventory | None) -> list[DriftConclusion]:
     """对比单个库：基线有而当前无为缺失，反之为新增，两侧都有但维度不同为变更。"""
+    if (baseline is None and current is not None and _is_empty_database(current)) or (
+        current is None and baseline is not None and _is_empty_database(baseline)
+    ):
+        database = current or baseline
+        if database is None:
+            return []
+        return [
+            DriftConclusion(
+                database=database.name,
+                object_type="database",
+                object_name=database.name,
+                category=CATEGORY_ADDED if baseline is None else CATEGORY_REMOVED,
+                dimensions=["existence"],
+                details=[existence_detail(database.name, baseline is not None, current is not None)],
+            )
+        ]
     anchor = baseline or current
     db_name = anchor.name if anchor else "?"
     conclusions: list[DriftConclusion] = []
@@ -90,6 +106,10 @@ def two_way_diff(baseline: DatabaseInventory | None, current: DatabaseInventory 
                 )
             )
     return conclusions
+
+
+def _is_empty_database(inventory: DatabaseInventory) -> bool:
+    return not any(getattr(inventory, attr) for attr, _ in _OBJECT_CATEGORIES)
 
 
 def _existence_conclusion(

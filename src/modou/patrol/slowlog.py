@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,9 +115,13 @@ class _SlowlogParser:
         sent = _METRIC_ROWS_SENT.search(line)
         examined = _METRIC_ROWS_EXAMINED.search(line)
         try:
+            query_seconds = float(query_time.group(1))
+            lock_seconds = float(lock.group(1)) if lock else 0.0
+            if not math.isfinite(query_seconds) or not math.isfinite(lock_seconds):
+                raise ValueError("non-finite time metric")
             self.metrics = (
-                float(query_time.group(1)),
-                float(lock.group(1)) if lock else 0.0,
+                query_seconds,
+                lock_seconds,
                 int(sent.group(1)) if sent else 0,
                 int(examined.group(1)) if examined else 0,
             )

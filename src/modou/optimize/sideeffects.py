@@ -35,7 +35,7 @@ def check_candidate_side_effects(
         columns=list(candidate_columns),
         unique=False,
         expression_only=False,
-        keys=[(column, None) for column in candidate_columns],
+        keys=[(column, None, "A") for column in candidate_columns],
     )
     existing = sorted(index_views_from_table(table), key=lambda v: v.name)
     fk_protected = fk_required_index_names(table)

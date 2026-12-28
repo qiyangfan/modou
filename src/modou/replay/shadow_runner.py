@@ -56,7 +56,8 @@ def run_with_two_shadows[T](
     try:
         second = start()
     except BaseException:
-        close_shadow(first)
+        if owned and not keep_container:
+            close_shadow(first)
         raise
     try:
         return body(first, second)

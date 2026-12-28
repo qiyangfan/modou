@@ -9,31 +9,33 @@ from modou.snapshot.model import TableDef
 
 @dataclass
 class IndexView:
-    """用于比较的索引视图；键包含列与前缀长度。"""
+    """用于比较的可见索引视图；键包含列、前缀长度与排序方向。"""
 
     name: str
     columns: list[str]
     unique: bool
     expression_only: bool
-    keys: list[tuple[str, int | None]] | None = None
+    keys: list[tuple[str, int | None, str]] | None = None
+    visible: bool = True
 
     def __post_init__(self) -> None:
         if self.keys is None:
-            self.keys = [(column, None) for column in self.columns]
+            self.keys = [(column, None, "A") for column in self.columns]
 
 
 def index_views_from_table(table: TableDef) -> list[IndexView]:
     views: list[IndexView] = []
     for index in table.indexes:
-        keys = [(part.column, part.sub_part) for part in index.parts if part.column]
+        keys = [(part.column, part.sub_part, part.direction) for part in index.parts if part.column]
         expression_only = any(part.column is None or part.expression for part in index.parts)
         views.append(
             IndexView(
                 name=index.name,
-                columns=[column for column, _ in keys],
+                columns=[column for column, _, _ in keys],
                 unique=index.unique,
                 expression_only=expression_only,
                 keys=keys,
+                visible=index.visible,
             )
         )
     return views
@@ -53,10 +55,10 @@ def fk_required_index_names(table: TableDef) -> set[str]:
 def find_redundant_pairs(pool: list[IndexView]) -> list[tuple[IndexView, IndexView, str]]:
     """两两比较索引，返回冗余方、主导方和情形；重复索引按输入顺序判定。"""
     redundant: list[tuple[IndexView, IndexView, str]] = []
-    comparable: list[tuple[IndexView, list[tuple[str, int | None]]]] = []
+    comparable: list[tuple[IndexView, list[tuple[str, int | None, str]]]] = []
     for view in pool:
         keys = view.keys
-        if view.expression_only or not keys:
+        if not view.visible or view.expression_only or not keys:
             continue
         comparable.append((view, keys))
     for i in range(len(comparable)):
@@ -64,7 +66,7 @@ def find_redundant_pairs(pool: list[IndexView]) -> list[tuple[IndexView, IndexVi
             first, first_keys = comparable[i]
             second, second_keys = comparable[j]
             if first_keys == second_keys:
-                redundant.append((first, second, "duplicate"))
+                redundant.append(_duplicate_pair(first, second))
                 continue
             if _is_prefix(first_keys, second_keys):
                 if first.unique:
@@ -79,5 +81,11 @@ def find_redundant_pairs(pool: list[IndexView]) -> list[tuple[IndexView, IndexVi
     return redundant
 
 
-def _is_prefix(prefix: list[tuple[str, int | None]], whole: list[tuple[str, int | None]]) -> bool:
+def _duplicate_pair(first: IndexView, second: IndexView) -> tuple[IndexView, IndexView, str]:
+    if first.unique and not second.unique:
+        return second, first, "duplicate"
+    return first, second, "duplicate"
+
+
+def _is_prefix(prefix: list[tuple[str, int | None, str]], whole: list[tuple[str, int | None, str]]) -> bool:
     return len(prefix) < len(whole) and whole[: len(prefix)] == prefix

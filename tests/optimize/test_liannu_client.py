@@ -17,8 +17,12 @@ from modou.liannu import (
     run_analysis,
     run_json,
     run_plan_analysis,
+    run_rules,
+    run_workload,
     validate_analysis_envelope,
     validate_check_report,
+    validate_plan_report,
+    validate_workload,
 )
 
 
@@ -177,6 +181,15 @@ def test_check_report_non_dict_fails() -> None:
         validate_check_report([1, 2])
 
 
+@pytest.mark.parametrize("verdict", [[], {}])
+def test_check_report_unhashable_verdict_fails_closed(verdict: object) -> None:
+    report = _check_report()
+    report["verdict"] = verdict
+
+    with pytest.raises(LiannuContractError, match="invalid JSON report"):
+        validate_check_report(report)
+
+
 # ── analyze 信封与写路径结构闸 ────────────────────────────────────────
 
 
@@ -199,9 +212,43 @@ def test_envelope_malformed_advisory_fails() -> None:
         validate_analysis_envelope(envelope)
 
 
+@pytest.mark.parametrize("field", ["advisories", "skipped_rules"])
+def test_envelope_rejects_non_object_advisory_items(field: str) -> None:
+    envelope = _envelope()
+    envelope["advisory"][field] = [None]
+
+    with pytest.raises(LiannuContractError, match="invalid analysis envelope"):
+        validate_analysis_envelope(envelope)
+
+
+@pytest.mark.parametrize(
+    ("field", "item"),
+    [
+        ("advisories", {}),
+        ("advisories", {"rule": "R", "level": 3, "message": "bad level"}),
+        ("skipped_rules", {}),
+        ("skipped_rules", {"rule": "R", "missing": None}),
+    ],
+)
+def test_envelope_rejects_malformed_advisory_fields(field: str, item: dict[str, object]) -> None:
+    envelope = _envelope()
+    envelope["advisory"][field] = [item]
+
+    with pytest.raises(LiannuContractError, match="invalid analysis envelope"):
+        validate_analysis_envelope(envelope)
+
+
 def test_envelope_malformed_profile_fails() -> None:
     envelope = _envelope()
     envelope["profile"] = {"write_tables": None}
+    with pytest.raises(LiannuContractError, match="invalid analysis envelope"):
+        validate_analysis_envelope(envelope)
+
+
+def test_envelope_rejects_non_string_profile_tables() -> None:
+    envelope = _envelope()
+    envelope["profile"]["write_tables"] = [{}]
+
     with pytest.raises(LiannuContractError, match="invalid analysis envelope"):
         validate_analysis_envelope(envelope)
 
@@ -278,6 +325,75 @@ def test_run_plan_analysis_rejects_malformed_report(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: _completed(json.dumps({"status": "WEIRD"})))
     with pytest.raises(LiannuContractError, match="invalid plan analysis"):
         run_plan_analysis("liannu", "{}", plan_format="mysql-json-v2")
+
+
+def test_run_plan_analysis_rejects_nonzero_exit_with_valid_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    report = {"status": "PASS", "completeness": "complete", "findings": [], "nodes": []}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _completed(json.dumps(report), code=2))
+
+    with pytest.raises(LiannuContractError, match="exit status 2"):
+        run_plan_analysis("liannu", "{}", plan_format="mysql-json-v2")
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"status": [], "findings": [], "nodes": []},
+        {"status": "PASS", "findings": [None], "nodes": []},
+    ],
+)
+def test_plan_report_malformed_values_fail_closed(report: dict[str, object]) -> None:
+    with pytest.raises(LiannuContractError, match="invalid plan analysis"):
+        validate_plan_report(report)
+
+
+def test_plan_report_error_status_fails_closed() -> None:
+    with pytest.raises(LiannuContractError, match="ERROR status"):
+        validate_plan_report({"status": "ERROR", "findings": [], "nodes": []})
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"status": {}, "findings": [], "record_count": 0},
+        {"status": "PASS", "findings": [None], "record_count": 0},
+        {"status": "PASS", "findings": [], "record_count": True},
+    ],
+)
+def test_workload_report_malformed_values_fail_closed(report: dict[str, object]) -> None:
+    with pytest.raises(LiannuContractError, match="invalid workload analysis"):
+        validate_workload(report)
+
+
+def test_run_rules_rejects_non_object_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _completed("[null]"))
+
+    with pytest.raises(LiannuContractError, match="invalid rules list"):
+        run_rules("liannu")
+
+
+def test_run_rules_rejects_nonzero_exit_with_valid_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _completed('[{"id":"R001"}]', code=2))
+
+    with pytest.raises(LiannuContractError, match="exit status 2"):
+        run_rules("liannu")
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"status": "ERROR", "findings": [], "record_count": 0},
+        {"status": "PASS", "findings": [], "record_count": 0},
+    ],
+)
+def test_run_workload_fails_on_error_status_or_nonzero_exit(
+    monkeypatch: pytest.MonkeyPatch, report: dict[str, object]
+) -> None:
+    code = 2 if report["status"] == "PASS" else 0
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _completed(json.dumps(report), code=code))
+
+    with pytest.raises(LiannuContractError):
+        run_workload("liannu", {})
 
 
 def test_plan_format_for_series() -> None:

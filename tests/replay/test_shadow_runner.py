@@ -45,6 +45,29 @@ def test_two_shadows_first_start_failure_propagates() -> None:
         run_with_two_shadows(start, lambda a, b: None)  # type: ignore[arg-type,return-value]
 
 
+@pytest.mark.parametrize(("owned", "keep_container"), [(False, False), (True, True)])
+def test_two_shadows_second_start_failure_respects_lifecycle_options(owned: bool, keep_container: bool) -> None:
+    first = _FakeShadow("first")
+    calls = 0
+
+    def start() -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return first
+        raise RuntimeError("second shadow failed to start")
+
+    with pytest.raises(RuntimeError, match="second shadow failed to start"):
+        run_with_two_shadows(
+            start,
+            lambda a, b: None,
+            owned=owned,
+            keep_container=keep_container,
+        )  # type: ignore[arg-type,return-value]
+
+    assert first.closed is (owned and not keep_container)
+
+
 def test_two_shadows_body_cleans_both() -> None:
     """业务体正常返回：双影子按所有权清理。"""
     first, second = _FakeShadow("first"), _FakeShadow("second")

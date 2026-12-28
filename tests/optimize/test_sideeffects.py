@@ -63,20 +63,28 @@ class TestRedundantPairs:
 
     def test_prefix_lengths_must_match_for_redundancy(self) -> None:
         pool = [
-            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32)]),
-            IndexView("idx_a_64", ["a"], False, False, keys=[("a", 64)]),
+            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32, "A")]),
+            IndexView("idx_a_64", ["a"], False, False, keys=[("a", 64, "A")]),
         ]
         assert find_redundant_pairs(pool) == []
 
     def test_prefix_length_mismatch_does_not_match_composite_prefix(self) -> None:
         pool = [
-            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32)]),
-            IndexView("idx_ab", ["a", "b"], False, False, keys=[("a", None), ("b", None)]),
+            IndexView("idx_a_32", ["a"], False, False, keys=[("a", 32, "A")]),
+            IndexView("idx_ab", ["a", "b"], False, False, keys=[("a", None, "A"), ("b", None, "A")]),
         ]
         assert find_redundant_pairs(pool) == []
 
 
 class TestCandidateSideEffects:
+    def test_invisible_unique_index_does_not_make_candidate_redundant(self) -> None:
+        hidden_unique = _index("uk_hidden", ["a"], unique=True)
+        hidden_unique.visible = False
+
+        notes = check_candidate_side_effects(["a"], _table([hidden_unique]), index_count_limit=10)
+
+        assert "CANDIDATE_REDUNDANT" not in [note.kind for note in notes]
+
     def test_candidate_redundant_by_existing_prefix(self) -> None:
         table = _table([_index("idx_ab", ["a", "b"])])
         notes = check_candidate_side_effects(["a"], table, index_count_limit=10)

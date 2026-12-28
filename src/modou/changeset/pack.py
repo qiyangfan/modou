@@ -349,6 +349,10 @@ def _analyze_statement(
     if isinstance(node, (exp.Update, exp.Delete, exp.Insert, exp.Merge, exp.Replace)):
         warnings = _dml_statement_warnings(source_file, index, node)
         is_dml = True
+    elif isinstance(node, exp.Command) and _starts_with_call(statement):
+        # CALL may run a procedure that changes data; its body is not available to the packer.
+        warnings = []
+        is_dml = True
     else:
         warnings = _ddl_statement_warnings(source_file, index, node, _parse_text(statement), target_major)
         is_dml = False
@@ -357,6 +361,27 @@ def _analyze_statement(
         note = f"（该语句带版本条件 /*!{version_gate}，仅 MySQL ≥ {_gate_label(version_gate)} 执行）"
         warnings = [replace(w, message=w.message + note) for w in warnings]
     return warnings, is_dml
+
+
+def _starts_with_call(statement: str) -> bool:
+    """Skip leading SQL comments and identify a procedure call conservatively."""
+    text = _parse_text(statement).lstrip()
+    while text:
+        if text.startswith("/*"):
+            end = text.find("*/", 2)
+            if end < 0:
+                return False
+            text = text[end + 2 :].lstrip()
+            continue
+        if text.startswith("#") or (text.startswith("--") and (len(text) == 2 or text[2].isspace())):
+            _, separator, text = text.partition("\n")
+            if not separator:
+                return False
+            text = text.lstrip()
+            continue
+        word = text.split(maxsplit=1)[0].rstrip(";(").upper()
+        return word == "CALL"
+    return False
 
 
 def _gate_label(gate: int) -> str:

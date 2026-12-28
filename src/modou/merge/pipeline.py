@@ -41,7 +41,13 @@ from modou.replay.shadow_runner import run_with_two_shadows
 from modou.replay.splitter import split_statements
 from modou.snapshot.compat import unsupported_version_errors, version_series
 from modou.snapshot.introspect import read_database_inventory, read_meta
-from modou.snapshot.model import DatabaseInventory, Snapshot, SnapshotMeta, snapshot_from_json
+from modou.snapshot.model import (
+    SAMPLE_METHOD_PRIMARY_KEY_ASC,
+    DatabaseInventory,
+    Snapshot,
+    SnapshotMeta,
+    snapshot_from_json,
+)
 from modou.snapshot.restore import restore_snapshot
 
 DEFAULT_IMAGE = "mysql:8.4"
@@ -163,7 +169,8 @@ def _merge_on_shadows(
 
     if passed:
         try:
-            output_path.write_text(artifact, encoding="utf-8")
+            with output_path.open("x", encoding="utf-8") as output_file:
+                output_file.write(artifact)
         except OSError as exc:
             return _error_outcome(output_path, [f"cannot write merged artifact: {exc}"])
 
@@ -282,6 +289,16 @@ def _resolve_previous(path: Path) -> PreviousSpec:
             snapshot = snapshot_from_json(text)
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
             raise MergeInputError([f"cannot load previous snapshot {path}: {exc}"]) from exc
+        incomplete = _incomplete_snapshot_data_tables(snapshot)
+        if incomplete:
+            names = ", ".join(incomplete)
+            raise MergeInputError(
+                [
+                    "previous snapshot does not contain complete row data required by the merge verification gate: "
+                    f"{names}; recapture with --sample-rows large enough to include all rows, "
+                    "or use a SQL directory seed"
+                ]
+            )
         return PreviousSpec(
             kind=PREVIOUS_KIND_SNAPSHOT, display=str(path), fingerprint=_sha16(text.encode("utf-8")), snapshot=snapshot
         )
@@ -303,6 +320,20 @@ def _resolve_previous(path: Path) -> PreviousSpec:
             kind=PREVIOUS_KIND_SQL_DIR, display=str(path), fingerprint=_sha16(digest.digest()), sql_files=tuple(loaded)
         )
     raise MergeInputError([f"previous state not found (snapshot JSON or SQL directory expected): {path}"])
+
+
+def _incomplete_snapshot_data_tables(snapshot: Snapshot) -> list[str]:
+    incomplete: list[str] = []
+    for database_name, database in sorted(snapshot.databases.items()):
+        for table_name, table in sorted(database.tables.items()):
+            sample = table.sample
+            if (
+                sample is None
+                or sample.method != SAMPLE_METHOD_PRIMARY_KEY_ASC
+                or sample.sampled_rows != len(sample.rows)
+            ):
+                incomplete.append(f"{database_name}.{table_name}")
+    return incomplete
 
 
 def _sha16(data: bytes) -> str:
@@ -390,7 +421,7 @@ def _verification_payload(compare_report: Any, note: str) -> VerificationSummary
             passed=False,
             structure_differences=0,
             data_differences=0,
-            data_scope="full",
+            data_scope="not_examined",
             note=note,
             findings=None,
         )

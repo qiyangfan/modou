@@ -47,6 +47,8 @@ changeset/        变更集发现、manifest 校验、排序、合并打包、�
 snapshot/         只读快照采集与灌入（含版本/字符集元信息）                 [v0.1]
 replay/           影子库生命周期（拉起/灌入/回放/销毁）                     [v0.1]
 diff/             结构化 diff 与三方验收（漏执行/错执行/历史漂移）           [v0.1]
+equivalence/      两态等价校验（结构五面 + 数据逐行，compare/merge 共用）   [v1.0]
+merge/            双态回放 + 内省对照合成净效果增量（ADR-0010/0011）       [v1.0]
 report/           统一报告格式：按库分组的稳定契约（v0.1 起冻结，只增不改）  [v0.1]
 optimize/         采集 → 规则初筛 → AI 诊断 → 影子库实证复核                 [v0.2]
 server/           MCP 表面：CLI 1:1 映射 + 证据原语扩列（ADR-0009）          [v0.3/v0.5]
@@ -67,7 +69,11 @@ ai/               AI 分析师层：上下文工程（切片/分包/模板/规�
 | 漂移洞察 | `patrol`          | introspect + report（定时化）             | 跨信号综合洞察叙事            |
 
 表面：CLI 为体、MCP 为面（1:1 映射子命令 + 证据原语扩列）、本地 Web 为薄报告层
-（ADR-0002/0009）。
+（ADR-0002/0009）。比较与合并由 `compare` / `merge` 一等命令承载，复用 `equivalence/`
+的同一套等价门槛。
+
+当前内置 AI 车道覆盖 lint / verify / patrol / optimize；ADR-0009 中变更打包（pack）的
+语义评审尚未进入规格与实现，属后续能力缺口。
 
 ## 变更车道核心流程（v0.1 范围）
 
@@ -82,18 +88,19 @@ changeset/ 目录（V 命名 + manifest）
   │ modou verify ──→ 三方 diff（期望/基线/实际）→ 漏执行·错执行·历史漂移报告
 ```
 
-- DML 数据订正不做全表比对，行数 + checksum 抽查（宪法口径）。
+- 变更验收对 DML 明确提示数据面未验收；两态数据对照由 `compare --with-data` 承担。
 - 退出码契约：0=全部一致，1=存在差异结论，2=环境或输入错误；多库聚合取最严重档。
 
 ## 门禁与 CI
 
 本地门禁与 CI 同款单源（AGENTS.md 同文）：`uv run ruff format --check .`、
-`uv run ruff check .`、`uv run pytest`。CI（`.github/workflows/ci.yml`）两个 job：
+`uv run ruff check .`、`uv run pytest`。CI（`.github/workflows/ci.yml`）包含四个 job：
 
 - `core`：Python 3.12（地板版本）+ uv 缓存，跑全量门禁；
+- `workflows`：workflow 静态检查、TOML 与 OpenSpec 严格校验；
+- `ui-detect`：判断 `ui/` 目录是否存在并输出给下游；
 - `ui`：**Node 26**（LTS，与 ui/@types/node 类型面对齐；家族 web 门禁标准是否跟随由
-  owner 另行决策），`ui/` 目录落地前
-  `hashFiles` 条件自动跳过，落地后接管薄报告层的 typecheck/lint/test。
+  owner 另行决策），目录存在时接管薄报告层的 typecheck/lint/test。
 
 ## 已知风险（原型阶段须最先验证）
 

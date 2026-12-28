@@ -295,6 +295,17 @@ class TestReferencedTableValidation:
         assert len(analyses) == 1
         assert analyses[0].candidates[0].database == "shop"
 
+    def test_shadow_database_set_includes_cross_database_references(self) -> None:
+        snapshot = make_snapshot(with_sample=True, tables=[make_orders_table(with_sample=True)])
+        snapshot.databases["billing"] = snapshot.databases["shop"]
+        snapshot.databases["billing"].tables["users"] = make_orders_table(with_sample=True)
+        analyses = validate_inputs(
+            ["SELECT o.id FROM shop.orders o JOIN billing.users u ON o.user_id = u.id"],
+            snapshot,
+            default_database="shop",
+        )
+        assert pipeline._involved_databases(analyses) == ["billing", "shop"]
+
 
 class TestAdvisorDroppedAttribution:
     def test_dropped_message_names_the_source(self) -> None:
@@ -345,3 +356,70 @@ class TestAdvisorExplainFactsWiring:
         assert report["baseline"]["cost"] == 42.0
         assert captured["explain_facts"]["query_cost"] == 42.0
         assert captured["explain_facts"]["table_accesses"][0]["table"] == "orders"
+
+
+class TestRewriteEvidence:
+    def test_cheaper_rewrite_without_result_equivalence_stays_unverified(self, monkeypatch) -> None:
+        from modou.optimize import pipeline as pipeline_module
+        from modou.optimize.explain import ExplainPlan
+
+        monkeypatch.setattr(
+            pipeline_module,
+            "explain_json",
+            lambda _conn, _sql: ExplainPlan(query_cost=1.0, table_accesses=[]),
+        )
+        result = {
+            "cost_before": 100.0,
+            "rows_before": [],
+            "actual_time_before_ms": None,
+        }
+
+        measured = pipeline_module._evidence_rewrite_candidate(
+            None,
+            {"content": "SELECT 1"},
+            result,
+        )
+
+        assert measured["status"] == "unverified"
+        assert "未证明与原语句结果等价" in measured["reason"]
+        assert measured["cost_after"] == 1.0
+
+
+class TestCandidateBudget:
+    def test_rule_and_ai_candidates_share_one_limit_in_order(self, monkeypatch) -> None:
+        from modou.optimize import pipeline as pipeline_module
+        from modou.optimize.candidates import MAX_CANDIDATES_PER_STATEMENT, analyze_statement
+
+        analysis = analyze_statement("SELECT * FROM orders WHERE user_id = 1", "shop")
+        ai_candidates = [
+            IndexCandidate(None, "", [], f"ai rewrite {index}", source="ai", kind="rewrite", sql=f"SELECT {index}")
+            for index in range(MAX_CANDIDATES_PER_STATEMENT + 1)
+        ]
+        monkeypatch.setattr(pipeline_module, "fetch_candidates", lambda *args, **kwargs: ai_candidates)
+        monkeypatch.setattr(
+            pipeline_module,
+            "explain_json",
+            lambda *_args: type("Plan", (), {"query_cost": 10.0, "table_accesses": []})(),
+        )
+        monkeypatch.setattr(pipeline_module, "_reference_actual_ms", lambda *_args: None)
+        measured_suggestions: list[dict] = []
+        monkeypatch.setattr(
+            pipeline_module,
+            "_measure_candidates",
+            lambda _conn, _analysis, kept, *_args: measured_suggestions.extend(kept) or [],
+        )
+        dropped: list[str] = []
+
+        pipeline_module._measure_statement(
+            conn=None,
+            position=1,
+            analysis=analysis,
+            tables_map={"shop": {"orders": make_orders_table()}},
+            schema_summary=[],
+            advisor_config=object(),
+            index_count_limit=10,
+            advisor_dropped=dropped,
+        )
+
+        assert len(measured_suggestions) == MAX_CANDIDATES_PER_STATEMENT
+        assert any("candidate limit" in item for item in dropped)

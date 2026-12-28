@@ -21,6 +21,7 @@ from modou.snapshot.model import (
     Snapshot,
     SnapshotMeta,
     TableDef,
+    TableSample,
     snapshot_to_json,
 )
 
@@ -72,6 +73,7 @@ def _inventory(*, with_remark: bool = False, comment: str = "") -> DatabaseInven
                 parts=[IndexPart(seq=1, column="id", sub_part=None, direction="A", expression=None)],
             )
         ],
+        sample=TableSample(columns=["id"], rows=[], sampled_rows=0, estimated_rows=0),
     )
     return DatabaseInventory(name="shop", charset="utf8mb4", collation="utf8mb4_0900_ai_ci", tables={"orders": table})
 
@@ -81,8 +83,21 @@ P1 = _inventory(with_remark=True)
 P1_MUTATED = _inventory(with_remark=True, comment="改过的表")
 
 
-def _snapshot_file(path: Path) -> Path:
-    snapshot = Snapshot(format_version=2, tool_version="t", captured_at="c", meta=META, databases={"shop": P0})
+def _snapshot_file(path: Path, *, complete_data: bool = True, truncated: bool = False) -> Path:
+    snapshot = Snapshot(
+        format_version=2, tool_version="t", captured_at="c", meta=META, databases={"shop": _inventory()}
+    )
+    table = snapshot.databases["shop"].tables["orders"]
+    if not complete_data:
+        table.sample = None
+    elif truncated:
+        table.sample = TableSample(
+            columns=["id"],
+            rows=[[1]],
+            sampled_rows=1,
+            estimated_rows=5,
+            method="primary_key_asc_row_limit_reached",
+        )
     path.write_text(snapshot_to_json(snapshot), encoding="utf-8")
     return path
 
@@ -240,6 +255,7 @@ class TestGateAndArtifact:
         )
         assert outcome.exit_code == 1
         assert outcome.report_json["verification"]["passed"] is False
+        assert outcome.report_json["verification"]["data_scope"] == "not_examined"
 
     def test_changeset_replay_failure_is_input_error(self, tmp_path: Path, patched: dict, monkeypatch) -> None:
         """变更集在种子上回放失败属输入错误：退出码 2。"""
@@ -268,6 +284,24 @@ class TestGateAndArtifact:
         assert output.read_text(encoding="utf-8") == "keep me"  # 既有文件不被触碰
         assert len(patched["shadows"]) == 2  # 未消耗影子（未启动）
 
+    def test_refuses_target_created_during_verification(self, tmp_path: Path, patched: dict, monkeypatch) -> None:
+        _patch_introspect(monkeypatch, [P0, P1, P1])
+        output = tmp_path / "net.sql"
+        original_verify = pipeline_module._verify_shadows
+
+        def create_target_then_verify(*args, **kwargs):
+            output.write_text("created concurrently", encoding="utf-8")
+            return original_verify(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline_module, "_verify_shadows", create_target_then_verify)
+        outcome = run_merge(
+            _changeset(tmp_path), _snapshot_file(tmp_path / "prev.json"), output, default_database="shop"
+        )
+
+        assert outcome.exit_code == 2
+        assert outcome.report_json["output"]["written"] is False
+        assert output.read_text(encoding="utf-8") == "created concurrently"
+
     def test_shadow_lifecycle(self, tmp_path: Path, patched: dict, monkeypatch) -> None:
         _patch_introspect(monkeypatch, [P0, P1, P1])
         run_merge(
@@ -277,6 +311,21 @@ class TestGateAndArtifact:
 
 
 class TestSeeds:
+    @pytest.mark.parametrize("sample_state", ["missing", "truncated"])
+    def test_incomplete_snapshot_data_is_rejected_before_shadow_start(
+        self, tmp_path: Path, patched: dict, monkeypatch: pytest.MonkeyPatch, sample_state: str
+    ) -> None:
+        _patch_introspect(monkeypatch, [P0, P1, P1])
+        previous = _snapshot_file(
+            tmp_path / "prev.json", complete_data=sample_state != "missing", truncated=sample_state == "truncated"
+        )
+
+        outcome = run_merge(_changeset(tmp_path), previous, tmp_path / "net.sql", default_database="shop")
+
+        assert outcome.exit_code == 2
+        assert "complete row data" in outcome.report_json["env_errors"][0]
+        assert len(patched["shadows"]) == 2
+
     def test_sql_dir_seed_replayed_in_name_order(self, tmp_path: Path, patched: dict, monkeypatch) -> None:
         _patch_introspect(monkeypatch, [P0, P1, P1])
         previous = tmp_path / "prevsql"

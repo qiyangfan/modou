@@ -57,3 +57,15 @@ def test_fix_unparseable_summary_fails_closed(monkeypatch: pytest.MonkeyPatch) -
     )
     with pytest.raises(ValueError, match="unparseable fix summary"):
         run_fix("liannu", ["work/a.sql"], write_back=False)
+
+
+def test_fix_rejects_nonzero_exit_with_valid_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "modou.liannu.subprocess.run",
+        lambda *a, **k: _completed("work/a.sql: applied=1 rolled_back=0 abandoned=0 skipped_unsafe=0\n", code=2),
+    )
+
+    from modou.liannu import LiannuContractError
+
+    with pytest.raises(LiannuContractError, match="exit status 2"):
+        run_fix("liannu", ["work/a.sql"], write_back=False)

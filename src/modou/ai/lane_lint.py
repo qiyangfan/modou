@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any
 
 from modou.ai.bundler import DEFAULT_MAX_CHARS, DEFAULT_MAX_STATEMENTS, StatementUnit, bundle_units
@@ -45,29 +47,41 @@ def review_residual(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     max_statements: int = DEFAULT_MAX_STATEMENTS,
     max_chars: int = DEFAULT_MAX_CHARS,
+    max_concurrent_batches: int = 4,
 ) -> list[AiOpinion]:
-    """分包评审残留语句，按批次顺序聚合并返回观点。"""
+    """并发分包评审残留语句，按输入批次顺序聚合并返回观点。"""
     if not units:
         return []
-    rule_context = render_rule_context(hits)
-    opinions: list[AiOpinion] = []
-    for batch in bundle_units(list(units), max_statements=max_statements, max_chars=max_chars):
-        opinions.extend(
-            _review_batch(batch, rule_context, config, transport=transport, timeout_seconds=timeout_seconds)
+    batches = bundle_units(list(units), max_statements=max_statements, max_chars=max_chars)
+    worker_count = max(1, min(max_concurrent_batches, len(batches)))
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        results = executor.map(
+            lambda batch: _review_batch(batch, hits, config, transport=transport, timeout_seconds=timeout_seconds),
+            batches,
         )
-    return opinions
+        return [opinion for batch_opinions in results for opinion in batch_opinions]
 
 
 def _review_batch(
     batch: list[StatementUnit],
-    rule_context: str,
+    hits: Sequence[Hit],
     config: AiConfig,
     *,
     transport: Transport,
     timeout_seconds: float,
 ) -> list[AiOpinion]:
-    subjects = {unit.subject for unit in batch}
-    user_payload: dict[str, Any] = {"statements": [{"subject": unit.subject, "sql": unit.sql} for unit in batch]}
+    file_aliases: dict[str, str] = {}
+    aliases: dict[str, str] = {}
+    statements: list[dict[str, str]] = []
+    for index, unit in enumerate(batch, start=1):
+        file_alias = file_aliases.setdefault(unit.file, f"file-{len(file_aliases) + 1}")
+        alias = f"statement-{index}"
+        aliases[alias] = unit.subject
+        statements.append({"subject": alias, "file": file_alias, "line": str(unit.line), "sql": unit.sql})
+    subjects = set(aliases)
+    relevant_hits = [replace(hit, file=file_aliases[hit.file]) for hit in hits if hit.file in file_aliases]
+    rule_context = render_rule_context(relevant_hits)
+    user_payload: dict[str, Any] = {"statements": statements}
     if rule_context:
         user_payload["static_rule_hits"] = rule_context
     return request_opinions(
@@ -76,7 +90,10 @@ def _review_batch(
         user_payload=user_payload,
         lane=LANE,
         subject=_batch_subject(batch),
-        parse=lambda items: parse_opinions(items, LANE, subjects, config.model),
+        parse=lambda items: [
+            replace(opinion, subject=aliases[opinion.subject])
+            for opinion in parse_opinions(items, LANE, subjects, config.model)
+        ],
         transport=transport,
         timeout_seconds=timeout_seconds,
     )

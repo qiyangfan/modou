@@ -58,18 +58,30 @@ function setupReportNavigation(
   reports: ReportSummary[],
 ): void {
   const payloads = new Map<string, ReportPayload>();
+  let latestSelection = 0;
   const render = async (summary: ReportSummary): Promise<void> => {
+    const selection = ++latestSelection;
     let payload = payloads.get(summary.id);
     if (!payload) {
-      const response = await fetch(
-        `/api/reports/${encodeURIComponent(summary.id)}`,
-      );
-      if (!response.ok) {
-        throw new Error(`report request failed: ${response.status}`);
+      try {
+        const response = await fetch(
+          `/api/reports/${encodeURIComponent(summary.id)}`,
+        );
+        if (!response.ok) {
+          throw new Error(`report request failed: ${response.status}`);
+        }
+        payload = (await response.json()) as ReportPayload;
+        payloads.set(summary.id, payload);
+      } catch {
+        if (selection === latestSelection) {
+          main.replaceChildren(
+            el("div", "card", "报告加载失败：详情见服务端日志。"),
+          );
+        }
+        return;
       }
-      payload = (await response.json()) as ReportPayload;
-      payloads.set(summary.id, payload);
     }
+    if (selection !== latestSelection) return;
     renderReport(main, payload);
   };
   const context = { sidebar, main, render };
@@ -104,11 +116,7 @@ function buildReportItem(
       .querySelectorAll(".report-item")
       .forEach((n) => n.classList.remove("active"));
     item.classList.add("active");
-    context.render(summary).catch(() => {
-      context.main.replaceChildren(
-        el("div", "card", "报告加载失败：详情见服务端日志。"),
-      );
-    });
+    void context.render(summary);
   });
   return item;
 }

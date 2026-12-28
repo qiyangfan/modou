@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pymysql
 
@@ -37,6 +37,7 @@ class ShadowMySQL:
     root_password: str
     host: str = "127.0.0.1"
     port: int = 0
+    _closed: bool = field(default=False, init=False, repr=False)
 
     @classmethod
     def start(
@@ -56,7 +57,7 @@ class ShadowMySQL:
             shadow._run_container()
             shadow._resolve_port()
             shadow._wait_ready(startup_timeout)
-        except Exception:
+        except BaseException:
             # close 失败不得掩盖原始启动错误
             with contextlib.suppress(Exception):
                 shadow.close()
@@ -65,15 +66,26 @@ class ShadowMySQL:
 
     def close(self) -> None:
         """销毁容器（幂等）。"""
+        if self._closed:
+            return
         try:
-            subprocess.run(  # noqa: S603  参数为列表且 shell=False，无注入面
+            result = subprocess.run(  # noqa: S603  参数为列表且 shell=False，无注入面
                 [self.cli, "rm", "-f", self.container_name],
                 capture_output=True,
+                text=True,
                 timeout=60,
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
             raise ContainerRuntimeError(f"failed to remove container {self.container_name}: {exc}") from exc
+        if result.returncode != 0:
+            details = result.stderr.strip() or result.stdout.strip()
+            missing_messages = ("no such container", "no container with name or id", "container not found")
+            if not any(message in details.casefold() for message in missing_messages):
+                raise ContainerRuntimeError(
+                    f"failed to remove container {self.container_name}: {details or f'exit status {result.returncode}'}"
+                )
+        self._closed = True
 
     def connect_params(self) -> MysqlParams:
         return MysqlParams(host=self.host, port=self.port, user="root", password=self.root_password)

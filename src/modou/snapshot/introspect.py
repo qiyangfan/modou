@@ -264,14 +264,17 @@ def _read_columns(cursor: pymysql.cursors.Cursor, db_name: str, table_name: str)
 
 def _read_indexes(cursor: pymysql.cursors.Cursor, db_name: str, table_name: str) -> list[IndexDef]:
     cursor.execute(
-        "SELECT index_name, non_unique, seq_in_index, column_name, collation, sub_part, expression "
+        "SELECT index_name, non_unique, seq_in_index, column_name, collation, sub_part, expression, is_visible "
         "FROM information_schema.STATISTICS WHERE table_schema = %s AND table_name = %s "
         "ORDER BY index_name, seq_in_index",
         (db_name, table_name),
     )
     indexes: dict[str, IndexDef] = {}
-    for index_name, non_unique, seq, column, direction, sub_part, expression in cursor.fetchall():
-        index = indexes.setdefault(str(index_name), IndexDef(name=str(index_name), unique=non_unique == 0))
+    for index_name, non_unique, seq, column, direction, sub_part, expression, is_visible in cursor.fetchall():
+        index = indexes.setdefault(
+            str(index_name),
+            IndexDef(name=str(index_name), unique=non_unique == 0, visible=str(is_visible).upper() != "NO"),
+        )
         index.parts.append(
             IndexPart(
                 seq=int(seq),
@@ -287,7 +290,8 @@ def _read_indexes(cursor: pymysql.cursors.Cursor, db_name: str, table_name: str)
 def _read_foreign_keys(cursor: pymysql.cursors.Cursor, db_name: str, table_name: str) -> list[ForeignKeyDef]:
     cursor.execute(
         "SELECT rc.constraint_name, rc.update_rule, rc.delete_rule, "
-        "kcu.column_name, kcu.referenced_table_name, kcu.referenced_column_name, kcu.ordinal_position "
+        "kcu.column_name, kcu.referenced_table_schema, kcu.referenced_table_name, "
+        "kcu.referenced_column_name, kcu.ordinal_position "
         "FROM information_schema.referential_constraints rc "
         "JOIN information_schema.key_column_usage kcu "
         "ON rc.constraint_name = kcu.constraint_name AND rc.constraint_schema = kcu.constraint_schema "
@@ -299,7 +303,16 @@ def _read_foreign_keys(cursor: pymysql.cursors.Cursor, db_name: str, table_name:
         (db_name, table_name),
     )
     foreign_keys: dict[str, ForeignKeyDef] = {}
-    for constraint_name, update_rule, delete_rule, column, ref_table, ref_column, _ordinal in cursor.fetchall():
+    for (
+        constraint_name,
+        update_rule,
+        delete_rule,
+        column,
+        ref_schema,
+        ref_table,
+        ref_column,
+        _ordinal,
+    ) in cursor.fetchall():
         fk = foreign_keys.setdefault(
             str(constraint_name),
             ForeignKeyDef(
@@ -309,6 +322,7 @@ def _read_foreign_keys(cursor: pymysql.cursors.Cursor, db_name: str, table_name:
                 ref_columns=[],
                 on_update=str(update_rule),
                 on_delete=str(delete_rule),
+                ref_database=None if str(ref_schema) == db_name else str(ref_schema),
             ),
         )
         fk.columns.append(str(column))

@@ -20,6 +20,8 @@ from modou.optimize.advisor import (
 from modou.snapshot.model import (
     ColumnDef,
     DatabaseInventory,
+    IndexDef,
+    IndexPart,
     Snapshot,
     SnapshotMeta,
     TableDef,
@@ -69,6 +71,16 @@ class TestConfigFromEnv:
 
 
 class TestPayloadBoundary:
+    def test_invisible_index_is_identified_in_schema_summary(self) -> None:
+        snapshot = _snapshot()
+        snapshot.databases["shop"].tables["orders"].indexes = [
+            IndexDef("idx_hidden", False, [IndexPart(1, "user_id", None, "A", None)], visible=False)
+        ]
+
+        summary = build_schema_summary(snapshot, {"shop"})
+
+        assert "idx_hidden INVISIBLE" in summary[0]["indexes"][0]
+
     def test_schema_summary_has_no_data_rows(self) -> None:
         summary = build_schema_summary(_snapshot(), {"shop"})
         assert summary[0]["table"] == "orders"
@@ -154,10 +166,21 @@ class TestFetchCandidates:
         assert any("unknown type" in d for d in dropped)
         assert sum("missing/empty table" in d for d in dropped) == 2
         assert sum("missing/empty columns" in d for d in dropped) == 1
-        assert sum("no valid column names" in d for d in dropped) == 1
+        assert sum("invalid column name" in d for d in dropped) == 1
         assert sum("missing/empty sql" in d for d in dropped) == 2
         # 不传 dropped 时行为不变（向后兼容）
         assert len(parse_candidate_content(content)) == 1
+
+    def test_mixed_validity_column_list_drops_whole_candidate(self) -> None:
+        dropped: list[str] = []
+        candidates = parse_candidate_content(
+            json.dumps([{"type": "index", "table": "orders", "columns": ["user_id", None]}]),
+            dropped=dropped,
+        )
+
+        assert candidates == []
+        assert len(dropped) == 1
+        assert "invalid column name" in dropped[0]
 
     def test_unparseable_content_disclosed(self) -> None:
         """整体不可解析时也要披露一条原因，而非静默返回空。"""

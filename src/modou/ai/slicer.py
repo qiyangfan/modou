@@ -131,7 +131,7 @@ def _table_entry(db_name: str, table_name: str, snapshot: Snapshot) -> dict[str,
         "engine": table.engine,
         "columns": [f"{col.name} {col.column_type}{'' if col.nullable else ' NOT NULL'}" for col in table.columns],
         "indexes": [
-            f"{index.name}{' UNIQUE' if index.unique else ''} ("
+            f"{index.name}{' UNIQUE' if index.unique else ''}{' INVISIBLE' if not index.visible else ''} ("
             + ", ".join(part.column for part in index.parts if part.column)
             + ")"
             for index in table.indexes

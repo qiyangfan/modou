@@ -19,5 +19,5 @@ def load_snapshot_file(path: Path, label: str = "snapshot") -> Snapshot:
     """读取快照 JSON；格式/权限错误统一抛 SnapshotLoadError（文案含 label）。"""
     try:
         return snapshot_from_json(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
         raise SnapshotLoadError(f"cannot load {label} snapshot: {exc}") from exc

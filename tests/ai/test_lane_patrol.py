@@ -36,6 +36,20 @@ class TestNarrativize:
         assert (opinion.lane, opinion.subject) == (LANE, SUBJECT)
         assert opinion.model == "glm-4.7"
 
+    def test_local_input_paths_are_not_sent_to_model(self) -> None:
+        summary = _summary()
+        summary["inputs"] = {"drift": "/private/work/customer-a/drift.json"}
+        captured: dict = {}
+
+        def spy_transport(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+            captured.update(payload)
+            return {"choices": [{"message": {"content": "[]"}}]}
+
+        narrativize(summary, config=_config(), transport=spy_transport)
+        assert "/private/work/customer-a/drift.json" not in json.dumps(captured)
+        user_content = json.loads(captured["messages"][1]["content"])
+        assert "inputs" not in user_content
+
     def test_no_signals_makes_no_call(self) -> None:
         empty = {"signals": {}}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 from modou.ai.bundler import StatementUnit
 from modou.ai.client import AiConfig
@@ -41,8 +42,8 @@ class TestReviewResidual:
     def test_valid_entries_become_opinions(self) -> None:
         reply = json.dumps(
             [
-                {"subject": "a.sql:1", "opinion": "该语句与后续 DROP 存在顺序依赖风险。"},
-                {"subject": "a.sql:2", "opinion": "意图疑似与文件名不符。"},
+                {"subject": "statement-1", "opinion": "该语句与后续 DROP 存在顺序依赖风险。"},
+                {"subject": "statement-2", "opinion": "意图疑似与文件名不符。"},
             ],
             ensure_ascii=False,
         )
@@ -54,9 +55,9 @@ class TestReviewResidual:
         """指向批次外的 subject 与空观点逐条丢弃，合法条目保留。"""
         reply = json.dumps(
             [
-                {"subject": "ghost.sql:99", "opinion": "幻觉定位"},
-                {"subject": "a.sql:1", "opinion": "   "},
-                {"subject": "a.sql:1", "opinion": "合法观点"},
+                {"subject": "statement-99", "opinion": "幻觉定位"},
+                {"subject": "statement-1", "opinion": "   "},
+                {"subject": "statement-1", "opinion": "合法观点"},
                 "not-an-object",
             ],
             ensure_ascii=False,
@@ -105,6 +106,72 @@ class TestReviewResidual:
         assert user_content["statements"][0]["sql"] == "SELECT 0 FROM t"
         assert "COL.001" in user_content["static_rule_hits"]
 
+    def test_payload_hides_local_paths_and_restores_subjects(self) -> None:
+        path = "/private/work/customer-a/migrations/V01.sql"
+        unit = StatementUnit(file=path, line=17, sql="SELECT id FROM t")
+        captured: dict = {}
+
+        def spy_transport(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+            captured.update(payload)
+            return {"choices": [{"message": {"content": '[{"subject":"statement-1","opinion":"检查索引"}]'}}]}
+
+        opinions = review_residual([unit], [], _config(), transport=spy_transport)
+        encoded = json.dumps(captured, ensure_ascii=False)
+        assert path not in encoded
+        assert captured["messages"][1]["content"]
+        assert [(opinion.subject, opinion.opinion) for opinion in opinions] == [(unit.subject, "检查索引")]
+
+    def test_each_batch_gets_only_its_rule_hits_without_paths(self) -> None:
+        first = "/private/work/a.sql"
+        second = "/private/work/b.sql"
+        calls: list[str] = []
+
+        def spy_transport(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+            content = json.loads(payload["messages"][1]["content"])
+            calls.append(content.get("static_rule_hits", ""))
+            return {"choices": [{"message": {"content": "[]"}}]}
+
+        hits = [
+            Hit("COL.001", "warning", first, 1, "first hit", "select columns"),
+            Hit("ARG.006", "warning", second, 1, "second hit", "bound value"),
+        ]
+        review_residual(
+            [StatementUnit(first, 1, "SELECT id FROM a"), StatementUnit(second, 1, "SELECT id FROM b")],
+            hits,
+            _config(),
+            transport=spy_transport,
+            max_statements=1,
+        )
+        assert len(calls) == 2
+        assert "COL.001" in calls[0] and "ARG.006" not in calls[0]
+        assert "ARG.006" in calls[1] and "COL.001" not in calls[1]
+        assert first not in calls[0] and second not in calls[1]
+
+    def test_batches_run_concurrently_and_results_keep_input_order(self) -> None:
+        barrier = threading.Barrier(2)
+
+        def spy_transport(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+            content = json.loads(payload["messages"][1]["content"])
+            subject = content["statements"][0]["subject"]
+            barrier.wait(timeout=2)
+            opinion = "first" if content["statements"][0]["sql"].endswith("a") else "second"
+            return {"choices": [{"message": {"content": json.dumps([{"subject": subject, "opinion": opinion}])}}]}
+
+        opinions = review_residual(
+            [
+                StatementUnit("a.sql", 1, "SELECT id FROM a", database="db_a"),
+                StatementUnit("b.sql", 1, "SELECT id FROM b", database="db_b"),
+            ],
+            [],
+            _config(),
+            transport=spy_transport,
+            max_statements=1,
+        )
+        assert [(opinion.subject, opinion.opinion) for opinion in opinions] == [
+            ("a.sql:1", "first"),
+            ("b.sql:1", "second"),
+        ]
+
     def test_batches_split_by_budget_each_gets_call(self) -> None:
         calls: list[dict] = []
 
@@ -134,8 +201,12 @@ class TestReviewFromEngineResiduals:
         units = [StatementUnit(file=r.file, line=r.line, sql=r.sql) for r in result.residuals]
         opinions = review_residual(units, result.hits, _config(), transport=spy_transport)
         assert opinions == []
-        statements = json.loads(captured["messages"][1]["content"])["statements"]
-        assert [s["subject"] for s in statements] == [f"{hit_file}:2"]
+        raw_payload = captured["messages"][1]["content"]
+        assert str(hit_file) not in raw_payload
+        statements = json.loads(raw_payload)["statements"]
+        assert [s["subject"] for s in statements] == ["statement-1"]
+        assert [s["file"] for s in statements] == ["file-1"]
+        assert [s["line"] for s in statements] == ["2"]
 
     def test_directory_input_resolved_by_engine_not_by_lane(self, tmp_path) -> None:
         """目录由 lint_paths 展开，lane 只接收文件级残留单元。"""

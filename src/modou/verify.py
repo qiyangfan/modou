@@ -76,7 +76,7 @@ def run_verify(
         pack = pack_changeset(changeset_dir, allow_legacy_names=allow_legacy_names, target_major=target_major)
     except ChangesetValidationError as exc:
         raise VerifyInputError(exc.errors) from exc
-    _append_dml_evidence_warning(pack, baseline, after)
+    _append_dml_evidence_warning(pack)
 
     # 采集/内省依赖 8.0+ 元数据（STATISTICS.expression、CHECK_CONSTRAINTS），
     # 入口处拒绝更老版本；5.7 只用于 pack 的锁风险注记
@@ -105,14 +105,12 @@ def run_verify(
     )
 
 
-def _append_dml_evidence_warning(pack: PackResult, baseline: Snapshot, after: Snapshot) -> None:
-    """数据面证据缺口警告（M-004）：变更含 DML 而快照未采样行时，结论只覆盖结构面。
+def _append_dml_evidence_warning(pack: PackResult) -> None:
+    """数据面证据缺口警告（M-004）：verify 不比较样本行，含数据语句时结论只覆盖结构面。
 
     非阻塞：追加为 notice 级预警，报告与 JSON 双出口随 pack_warnings 呈现，退出码语义不变。
     """
     if not pack.contains_dml:
-        return
-    if _snapshot_sampled(baseline) or _snapshot_sampled(after):
         return
     pack.warnings.append(
         StatementWarning(
@@ -121,19 +119,10 @@ def _append_dml_evidence_warning(pack: PackResult, baseline: Snapshot, after: Sn
             kind=WARNING_KIND_NOTICE,
             level=WARNING_LEVEL_MEDIUM,
             message=(
-                "验收证据缺口：变更集含数据语句（DML），但执行前后快照均未采样行，数据面未被验收，"
-                "本次结论仅覆盖结构面；如需数据面验收，请用 --sample-rows 重新采集快照。"
+                "验收证据缺口：变更集含数据语句（DML），但 verify 不比较快照样本行，数据面未被验收，"
+                "本次结论仅覆盖结构面；如需数据面验收，请另行对照执行前后的数据。"
             ),
         )
-    )
-
-
-def _snapshot_sampled(snapshot: Snapshot) -> bool:
-    """快照是否携带采样行（任一表 sampled_rows > 0 即视为带采样）。"""
-    return any(
-        table.sample is not None and table.sample.sampled_rows > 0
-        for database in snapshot.databases.values()
-        for table in database.tables.values()
     )
 
 

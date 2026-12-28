@@ -276,7 +276,7 @@ RULES: list[Rule] = [
         lambda tree, th: [
             f"列 {node.this.name} 使用 IS [NOT] NULL 判定"
             for node in tree.find_all(exp.Is)
-            if isinstance(node.this, exp.Column)
+            if isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Null)
         ],
     ),
     Rule(
@@ -345,7 +345,14 @@ RULES: list[Rule] = [
         lambda tree, th: _single_message(
             tree,
             "SELECT * 随表结构变更漂移，且无法利用覆盖索引",
-            lambda select: isinstance(select, exp.Select) and select.find(exp.Star) is not None,
+            lambda select: (
+                isinstance(select, exp.Select)
+                and any(
+                    isinstance(projection, exp.Star)
+                    or (isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star))
+                    for projection in select.expressions
+                )
+            ),
         ),
     ),
     Rule(

@@ -98,6 +98,15 @@ def test_both_none_yield_nothing() -> None:
     assert two_way_diff(None, None) == []
 
 
+def test_empty_database_creation_and_deletion_are_reported() -> None:
+    assert [(item.object_type, item.category, item.dimensions) for item in two_way_diff(None, db())] == [
+        ("database", CATEGORY_ADDED, ["existence"])
+    ]
+    assert [(item.object_type, item.category, item.dimensions) for item in two_way_diff(db(), None)] == [
+        ("database", CATEGORY_REMOVED, ["existence"])
+    ]
+
+
 # ── 存在性：表级 ─────────────────────────────────────────────────────────
 
 
@@ -222,6 +231,18 @@ def test_foreign_key_changed() -> None:
     assert "SET NULL" in conclusions[0].details[0].actual
 
 
+def test_cross_database_foreign_key_change_is_rendered() -> None:
+    local = ForeignKeyDef("fk_o", ["uid"], "t_users", ["id"], "NO ACTION", "CASCADE")
+    remote = replace(local, ref_database="archive")
+    baseline = db(tables={"t_o": table("t_o", columns=[column("uid")], foreign_keys=[local])})
+    current = db(tables={"t_o": table("t_o", columns=[column("uid")], foreign_keys=[remote])})
+
+    conclusions = two_way_diff(baseline, current)
+
+    assert conclusions[0].dimensions == ["foreign_keys"]
+    assert "archive.t_users" in conclusions[0].details[0].actual
+
+
 def test_check_constraint_changed() -> None:
     check_base = CheckDef(name="ck", expression="amount > 0", enforced="YES")
     check_cur = CheckDef(name="ck", expression="amount >= 0", enforced="YES")
@@ -243,6 +264,19 @@ def test_table_comment_changed_reports_options_dimension() -> None:
     assert [(c.object_name, c.category, c.dimensions) for c in conclusions] == [("t1", CATEGORY_CHANGED, ["options"])]
     assert conclusions[0].details[0].path == "table_options"
     assert "订单表" in conclusions[0].details[0].actual
+
+
+def test_invisible_index_change_is_rendered() -> None:
+    visible = index("idx_user", ["uid"])
+    hidden = replace(visible, visible=False)
+    baseline = db(tables={"t1": table("t1", columns=[column("uid")], indexes=[visible])})
+    current = db(tables={"t1": table("t1", columns=[column("uid")], indexes=[hidden])})
+
+    conclusions = two_way_diff(baseline, current)
+
+    assert conclusions[0].dimensions == ["indexes"]
+    assert "invisible" not in conclusions[0].details[0].expected
+    assert "invisible" in conclusions[0].details[0].actual
 
 
 # ── 结论顺序与聚合 ────────────────────────────────────────────────────────
@@ -299,6 +333,19 @@ def test_view_definition_changed() -> None:
     assert [(c.object_type, c.object_name, c.category, c.dimensions) for c in conclusions] == [
         ("view", "v", CATEGORY_CHANGED, ["definition"])
     ]
+
+
+def test_view_string_literal_whitespace_change_is_drift() -> None:
+    baseline = db(views={"v": ObjectDef(name="v", ddl="CREATE VIEW v AS SELECT 'a  b' AS value")})
+    current = db(views={"v": ObjectDef(name="v", ddl="CREATE VIEW v AS SELECT 'a b' AS value")})
+
+    conclusions = two_way_diff(baseline, current)
+
+    assert [(c.object_type, c.object_name, c.category, c.dimensions) for c in conclusions] == [
+        ("view", "v", CATEGORY_CHANGED, ["definition"])
+    ]
+    assert "'a  b'" in conclusions[0].details[0].expected
+    assert "'a b'" in conclusions[0].details[0].actual
 
 
 def test_procedure_definition_changed() -> None:

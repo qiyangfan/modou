@@ -295,10 +295,19 @@ class TestDmlEvidenceGap:
         assert notices and notices[0].kind == "notice"
         assert outcome.exit_code == EXIT_OK  # 警告不改变退出码语义
 
-    def test_sampled_snapshots_no_warning(self, tmp_path: Path, patched: dict[str, object]) -> None:
+    def test_sampled_snapshots_still_warn_when_verify_does_not_compare_rows(
+        self, tmp_path: Path, patched: dict[str, object]
+    ) -> None:
         _set_conn(patched)
         outcome = run_verify(_snapshot(500), _snapshot(500), self._dml_changeset(tmp_path))
-        assert not any("数据面未被验收" in w.message for w in outcome.report.pack_warnings)
+        assert any("数据面未被验收" in w.message for w in outcome.report.pack_warnings)
+
+    def test_call_statement_keeps_data_evidence_warning(self, tmp_path: Path, patched: dict[str, object]) -> None:
+        _set_conn(patched)
+        (tmp_path / "V01__dml.sql").write_text("CALL update_orders();", encoding="utf-8")
+        (tmp_path / "manifest.txt").write_text("V01__dml.sql\n", encoding="utf-8")
+        outcome = run_verify(_snapshot(), _snapshot(), tmp_path)
+        assert any("数据面未被验收" in w.message for w in outcome.report.pack_warnings)
 
     def test_ddl_only_changeset_no_warning(self, tmp_path: Path, patched: dict[str, object]) -> None:
         _set_conn(patched)

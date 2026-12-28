@@ -20,7 +20,60 @@ SUPPORTED_REPORTS: dict[str, int] = {
     "patrol_unused_indexes": 1,
     "patrol_slowlog": 1,
     "patrol_summary": 1,
+    "compare": 1,
+    "merge": 1,
 }
+
+_REQUIRED_REPORT_FIELDS: dict[str, dict[str, type[Any] | tuple[type[Any], ...]]] = {
+    "verify": {"exit_code": int, "summary": dict, "databases": dict},
+    "optimize": {
+        "exit_code": int,
+        "env_errors": list,
+        "input_errors": list,
+        "advisor": dict,
+        "evidence_env": dict,
+        "databases": dict,
+    },
+    "lint": {"exit_code": int, "summary": dict, "hits": list},
+    "patrol_drift": {"exit_code": int, "summary": dict, "databases": dict},
+    "patrol_unused_indexes": {
+        "exit_code": int,
+        "uptime_seconds": (int, type(None)),
+        "observe_days": int,
+        "usages": list,
+        "redundancies": list,
+    },
+    "patrol_slowlog": {
+        "exit_code": int,
+        "source_file": str,
+        "entries_parsed": int,
+        "skipped_lines": int,
+        "top": list,
+    },
+    "patrol_summary": {"exit_code": int, "inputs": dict, "signals": dict},
+    "compare": {
+        "exit_code": int,
+        "env_errors": list,
+        "left": dict,
+        "right": dict,
+        "data_coverage": dict,
+        "summary": dict,
+        "databases": dict,
+        "data": dict,
+    },
+    "merge": {
+        "exit_code": int,
+        "env_errors": list,
+        "output": dict,
+        "changeset": dict,
+        "previous": dict,
+        "artifact": dict,
+        "filtered_dml": list,
+        "verification": dict,
+    },
+}
+
+_LEGACY_VERIFY_SUMMARY_FIELDS = {"missing_execution", "wrong_execution", "historical_drift"}
 
 # 只允许绑定回环地址。
 _LOOPBACK_BINDS = {"127.0.0.1", "localhost"}
@@ -48,7 +101,7 @@ class LoadedReport:
 
 
 def load_report(path: Path) -> LoadedReport:
-    """加载并校验报告；所有报告已统一携带 report_kind，按声明值识别。"""
+    """加载并校验报告；兼容未携带 report_kind 的冻结版 verify v1。"""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -56,6 +109,8 @@ def load_report(path: Path) -> LoadedReport:
     if not isinstance(raw, dict):
         raise ReportLoadError(f"report {path} is not a JSON object")
     kind = raw.get("report_kind")
+    if "report_kind" not in raw and _is_legacy_verify_report(raw):
+        kind = "verify"
     if not isinstance(kind, str) or kind not in SUPPORTED_REPORTS:
         raise ReportLoadError(f"unknown report kind {kind!r} in {path}")
     version = raw.get("report_version")
@@ -64,7 +119,41 @@ def load_report(path: Path) -> LoadedReport:
         raise ReportLoadError(
             f"unsupported {kind} report version {version!r} in {path} (expected v{SUPPORTED_REPORTS[kind]})"
         )
+    _validate_report_fields(raw, kind, int(version), path)
     return LoadedReport(id=str(path.resolve()), kind=kind, version=int(version), source=path.name, data=raw)
+
+
+def _validate_report_fields(raw: dict[str, Any], kind: str, version: int, path: Path) -> None:
+    required_fields = _REQUIRED_REPORT_FIELDS[kind]
+    missing = required_fields.keys() - raw.keys()
+    if missing:
+        fields = ", ".join(sorted(missing))
+        raise ReportLoadError(f"report {path} is missing required fields for {kind} v{version}: {fields}")
+    for field, expected_type in required_fields.items():
+        value = raw[field]
+        if expected_type is int:
+            valid = type(value) is int
+        elif expected_type == (int, type(None)):
+            valid = value is None or type(value) is int
+        else:
+            valid = isinstance(value, expected_type)
+        if not valid:
+            name = (
+                " or ".join(item.__name__ for item in expected_type)
+                if isinstance(expected_type, tuple)
+                else expected_type.__name__
+            )
+            raise ReportLoadError(f"report {path} field {field!r} must be {name}")
+
+
+def _is_legacy_verify_report(raw: dict[str, Any]) -> bool:
+    summary = raw.get("summary")
+    return (
+        raw.get("report_version") == 1
+        and isinstance(summary, dict)
+        and _LEGACY_VERIFY_SUMMARY_FIELDS.issubset(summary)
+        and isinstance(raw.get("databases"), dict)
+    )
 
 
 def dist_dir() -> Path:

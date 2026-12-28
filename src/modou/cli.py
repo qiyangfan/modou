@@ -608,7 +608,13 @@ def patrol_drift(
     from modou.patrol.drift import drift_between_snapshots
     from modou.patrol.report import drift_render, drift_to_json
 
-    report = drift_between_snapshots(baseline_snapshot.databases, current_snapshot.databases)
+    baseline_databases = baseline_snapshot.databases
+    current_databases = current_snapshot.databases
+    if database:
+        selected = set(database)
+        baseline_databases = {name: value for name, value in baseline_databases.items() if name in selected}
+        current_databases = {name: value for name, value in current_databases.items() if name in selected}
+    report = drift_between_snapshots(baseline_databases, current_databases)
     if report_json is not None:
         _write_json_report(report_json, drift_to_json(report))
     typer.echo(drift_render(report))
@@ -637,6 +643,8 @@ def patrol_unused_indexes(
         usages, redundancies, _params, uptime = _patrol_live_judgments(
             dsn, database, host, port, user, password, observe_days
         )
+        if snapshot is not None:
+            _, redundancies, _ = _patrol_offline_redundancies(snapshot)
     elif snapshot is not None:
         usages, redundancies, uptime = _patrol_offline_redundancies(snapshot)
     else:
@@ -719,15 +727,15 @@ def patrol_summarize(
     Optional AI narrative via MOUDO_AI_* env (BYOK); without it no network call is made,
     and opinions never affect the exit code.
     """
-    from modou.patrol.summary import SummaryInputError, summarize_render, summarize_reports
+    from modou.patrol.summary import SummaryInputError, load_report_file, summarize_render, summarize_reports
 
     def _load(option: str, path: Path | None) -> dict[str, Any] | None:
         if path is None:
             return None
         try:
-            return dict(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            typer.secho(f"cannot load {option} report: {exc}", fg=typer.colors.RED, err=True)
+            return load_report_file(path, option)
+        except SummaryInputError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
             raise typer.Exit(code=EXIT_ERROR) from exc
 
     try:

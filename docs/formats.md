@@ -1,20 +1,20 @@
-# 数据格式契约（v0.1 冻结，v0.2 增补）
+# 数据格式契约（v0.1 冻结，v0.2/v0.3 增补）
 
 本文定义墨斗的机读契约：快照导出格式与验收报告格式（v0.1 冻结）、优化报告格式与
-快照 v2 采样数据节（v0.2 增补）。
+快照 v2 采样数据节（v0.2 增补）、快照 v3 结构字段（索引可见性与跨库外键目标）。
 一经发布即冻结（ADR-0008：报告按库分组的稳定契约，避免下游消费方跟着改）；
 后续演进必须提升 `format_version` / `report_version` 并保持向后可读。
 
-## 快照导出格式（format_version = 2，v1 向后可读）
+## 快照导出格式（format_version = 3，v1/v2 向后可读）
 
 `modou snapshot capture` 产出，JSON、UTF-8、缩进 2 空格（人可读、可 diff）。
-v2 相对 v1 的唯一增量是表级可选 `sample` 数据节（`--sample-rows` 采样模式）；
-结构快照（无采样）同样以 v2 产出（`sample` 为 null）。v1 快照必须仍可被
-`verify` 等既有命令消费（冻结契约的演进方式 = 向后可读）。
+v2 相对 v1 增加表级可选 `sample` 数据节（`--sample-rows` 采样模式）；v3 在此基础上
+增加索引 `visible` 和外键 `ref_database`。结构快照（无采样）也以 v3 产出（`sample` 为 null）。
+v1/v2 快照必须仍可被既有命令消费；旧版本缺少的新字段按可见索引和同库外键读取。
 
 ```jsonc
 {
-  "format_version": 1,
+  "format_version": 3,
   "tool_version": "1.0.0",
   "captured_at": "2026-10-14T04:00:00+00:00",   // UTC，仅信息用途
   "meta": {                                      // 服务器级元信息（影子兼容性检查的依据）
@@ -37,12 +37,12 @@ v2 相对 v1 的唯一增量是表级可选 `sample` 数据节（`--sample-rows`
           "ddl": "CREATE TABLE ...",             // 灌入载体；diff 不比较表 DDL 文本
           "columns":  [ { "name", "ordinal", "column_type", "nullable", "default",
                           "extra", "collation", "comment", "generation_expression" } ],
-          "indexes":  [ { "name", "unique", "parts": [ { "seq", "column", "sub_part",
-                          "direction", "expression" } ] } ],
-          "foreign_keys": [ { "name", "columns", "ref_table", "ref_columns",
-                              "on_update", "on_delete" } ],
+          "indexes":  [ { "name", "unique", "visible", "parts": [ { "seq", "column", "sub_part",
+                           "direction", "expression" } ] } ],
+          "foreign_keys": [ { "name", "columns", "ref_database", "ref_table", "ref_columns",
+                               "on_update", "on_delete" } ],
           "check_constraints": [ { "name", "expression", "enforced" } ],
-          "sample": {                                    // v2 可选；无采样时为 null
+          "sample": {                                    // v2+ 可选；无采样时为 null
             "columns": ["id", "..."],                    // 与 rows 逐位对齐
             "rows": [[1, "..."], ...],                   // JSON 安全值（二进制为 {"$binary": hex}）
             "sampled_rows": 1000,                        // 实际采样行数
@@ -67,6 +67,9 @@ v2 相对 v1 的唯一增量是表级可选 `sample` 数据节（`--sample-rows`
   "warnings": ["..."]                                  // 预留字段（当前恒为空）
 }
 ```
+
+`visible` 为布尔值，表示索引是否对优化器可见；主键始终可见。`ref_database` 在外键指向
+本库时为 `null`，跨库引用时为被引用库名。
 
 ### 归一化规则（采集侧完成，diff 不做二次归一）
 
@@ -116,8 +119,8 @@ SHOW CREATE TABLE / VIEW / PROCEDURE / FUNCTION / TRIGGER / EVENT <db>.<obj>;
     "statement_index": 2, "sql": "...", "error_code": 1064, "error_message": "..."
   },
   "pack_warnings": [ { "source_file", "statement_index", "kind", "level", "message" } ],
-  // pack_warnings 含打包预警与验收期证据提示：变更集含 DML 而执行前后快照均未采样行时，
-  // 有一条 notice 级警告「数据面未被验收」（source_file="-"，statement_index=0），退出码不受影响
+  // pack_warnings 含打包预警与验收期证据提示：变更集含 DML 时，verify 不比较快照样本行，
+  // 因此总有一条 notice 级警告「数据面未被验收」（source_file="-"，statement_index=0），退出码不受影响
   "databases": {
     "<库名>": [
       {
@@ -423,12 +426,16 @@ DEFINER 剥离）；数据面仅当两侧都具备数据证据（实时库 + `--
     "passed": true,
     "structure_differences": 0,
     "data_differences": 0,
-    "data_scope": "full", // 双影子库逐行全表对照
+    "data_scope": "full", // 双影子库逐行全表对照；产物回放失败时为 not_examined
     "note": "", // 产物执行失败等门槛期异常的说明（正常为空）
     "findings": null, // passed=false 时为 compare 同构的 databases/data 结论
   },
 }
 ```
+
+以快照作为上一状态时，merge 要求每张表都带有完整行样本；未采样、无主键而跳过采样、或
+达到采样行数上限的表都会使输入以退出码 2 被拒绝。可重新采集足够大的样本，或改用能完整
+重建上一状态的 SQL 目录。缺少产物重放后的比较结果时，`data_scope` 为 `not_examined`。
 
 ## AI 观点区（ai_opinions，v0.5，各车道报告「只增不改」）
 
@@ -487,6 +494,7 @@ optimize（候选生成，advisor 节既有）四车道可附 AI 分析。契约
 
 报告加载按显式 `report_kind` 识别；支持清单由 `ui/server.py` 的 `SUPPORTED_REPORTS`
 单源（现含 verify / optimize / lint / patrol_drift / patrol_unused_indexes /
-patrol_slowlog / patrol_summary）；**verify（v0.1 冻结契约）是唯一没有
-report_kind 字段的报告**，按 `summary.missing_execution` 形状 + `report_version=1`
-识别——新报告类型不得省略 report_kind，否则会被误判为 verify。
+patrol_slowlog / patrol_summary / compare / merge）；**verify（v0.1 冻结契约）是唯一没有
+report_kind 字段的报告**，仅当 `report_version=1`、`summary` 含有
+`missing_execution` / `wrong_execution` / `historical_drift` 且 `databases` 为对象时识别——
+新报告类型不得省略 `report_kind`，否则不会按自身类型加载。

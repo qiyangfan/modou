@@ -39,7 +39,10 @@ _ROUTINE_CREATE_PATTERN = re.compile(
 )
 # 对象 DDL 头部的名称 token（用于注入库名限定）
 _OBJECT_NAME_PATTERN = re.compile(
-    r"(?s)^(CREATE\s+(?:OR\s+REPLACE\s+)?(?:VIEW|PROCEDURE|FUNCTION|TRIGGER|EVENT)\s+)([^\s(]+)(.*)$"
+    r"(?is)^(CREATE\s+(?:OR\s+REPLACE\s+)?"
+    r"(?:ALGORITHM\s*=\s*[A-Z]+\s+)?(?:DEFINER\s*=\s*\S+\s+)?"
+    r"(?:SQL\s+SECURITY\s+(?:DEFINER|INVOKER)\s+)?"
+    r"(?:VIEW|PROCEDURE|FUNCTION|TRIGGER|EVENT)\s+)([^\s(]+)(.*)$"
 )
 _AUTO_INCREMENT_COUNTER = re.compile(r"\s*AUTO_INCREMENT=\d+\b", re.IGNORECASE)
 _LEADING_CREATE_TABLE = re.compile(r"^CREATE\s+TABLE\s+\S+\s*", re.IGNORECASE | re.DOTALL)
@@ -98,7 +101,6 @@ def synthesize(
             result.ddl_statements.append(
                 f"CREATE DATABASE {qualify(db_name)} CHARACTER SET {target.charset} COLLATE {target.collation};"
             )
-            result.tables_created += len(target.tables)
             touched.append(db_name)
         elif (previous.charset, previous.collation) != (target.charset, target.collation):
             result.ddl_statements.append(
@@ -285,9 +287,10 @@ def _index_actions(previous_table: TableDef, target_table: TableDef) -> list[str
 
 def _render_add_index(index: IndexDef) -> str:
     if index.name == "PRIMARY":
-        return f"PRIMARY KEY {_render_index_parts(index)}"
+        return f"ADD PRIMARY KEY {_render_index_parts(index)}"
     kind = "UNIQUE KEY" if index.unique else "KEY"
-    return f"ADD {kind} {quote_ident(index.name)} {_render_index_parts(index)}"
+    visibility = " INVISIBLE" if not index.visible else ""
+    return f"ADD {kind} {quote_ident(index.name)} {_render_index_parts(index)}{visibility}"
 
 
 def _render_index_parts(index: IndexDef) -> str:
@@ -296,15 +299,16 @@ def _render_index_parts(index: IndexDef) -> str:
 
 
 def _render_index_part(part: IndexPart) -> str:
+    direction = " DESC" if part.direction == "D" else ""
     if part.expression:
         expression = part.expression.strip()
         # information_schema 的表达式可能已带整体外括号，剥一层避免 ADD KEY 双层括号
         if expression.startswith("(") and expression.endswith(")"):
             expression = expression[1:-1].strip()
-        return f"({expression})"
+        return f"({expression}){direction}"
     if part.sub_part:
-        return f"{quote_ident(part.column)}({part.sub_part})"
-    return quote_ident(part.column)
+        return f"{quote_ident(part.column)}({part.sub_part}){direction}"
+    return f"{quote_ident(part.column)}{direction}"
 
 
 def _foreign_key_actions(db_name: str, previous_table: TableDef, target_table: TableDef) -> list[str]:
@@ -324,7 +328,7 @@ def _render_add_foreign_key(name: str, fk: ForeignKeyDef, db_name: str) -> str:
     columns = ", ".join(quote_ident(c) for c in fk.columns)
     ref_columns = ", ".join(quote_ident(c) for c in fk.ref_columns)
     # 引用表带库名限定：产物执行期无 USE 上下文
-    references = f"REFERENCES {qualify(db_name, fk.ref_table)} ({ref_columns})"
+    references = f"REFERENCES {qualify(fk.ref_database or db_name, fk.ref_table)} ({ref_columns})"
     text = f"ADD CONSTRAINT {quote_ident(name)} FOREIGN KEY ({columns}) {references}"
     if fk.on_delete and fk.on_delete != "NO ACTION":
         text += f" ON DELETE {fk.on_delete}"

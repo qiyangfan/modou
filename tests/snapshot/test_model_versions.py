@@ -1,4 +1,4 @@
-"""快照格式 v2（采样数据）与 v1 向后兼容测试。"""
+"""快照格式 v1-v3 与旧版本向后兼容测试。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from modou.snapshot.model import (
     SUPPORTED_FORMAT_VERSIONS,
     ColumnDef,
     DatabaseInventory,
+    ForeignKeyDef,
     IndexDef,
     IndexPart,
     Snapshot,
@@ -74,13 +75,13 @@ def _snapshot(with_sample: bool, version: int = 2) -> Snapshot:
     )
 
 
-class TestFormatV2RoundTrip:
-    def test_current_format_version_is_2(self) -> None:
-        # 采样数据是 optimize 的前置；空表 EXPLAIN 没有代价差异
-        assert FORMAT_VERSION == 2
+class TestFormatV3RoundTrip:
+    def test_current_format_version_is_3(self) -> None:
+        # v3 保存会影响结构 diff 和合成的索引可见性、外键目标库
+        assert FORMAT_VERSION == 3
 
-    def test_v2_with_sample_round_trip_preserves_sample(self) -> None:
-        snapshot = _snapshot(with_sample=True)
+    def test_v3_with_sample_round_trip_preserves_sample(self) -> None:
+        snapshot = _snapshot(with_sample=True, version=3)
         restored = snapshot_from_json(snapshot_to_json(snapshot))
         sample = restored.databases["shop"].tables["orders"].sample
         assert sample is not None
@@ -90,15 +91,15 @@ class TestFormatV2RoundTrip:
         assert sample.estimated_rows == 2
         assert sample.method == "primary_key_asc"
 
-    def test_v2_without_sample_loads_as_none(self) -> None:
-        restored = snapshot_from_json(snapshot_to_json(_snapshot(with_sample=False)))
+    def test_v3_without_sample_loads_as_none(self) -> None:
+        restored = snapshot_from_json(snapshot_to_json(_snapshot(with_sample=False, version=3)))
         assert restored.databases["shop"].tables["orders"].sample is None
 
     def test_v1_snapshot_still_readable(self) -> None:
         """v1 快照（无 sample 键）必须仍可读。"""
-        v1_text = json.dumps(json.loads(snapshot_to_json(_snapshot(with_sample=False))), ensure_ascii=False)
-        raw = json.loads(v1_text)
+        raw = json.loads(snapshot_to_json(_snapshot(with_sample=False, version=3)))
         raw["format_version"] = 1
+        raw["databases"]["shop"]["tables"]["orders"]["indexes"][0].pop("visible")
         restored = snapshot_from_json(json.dumps(raw, ensure_ascii=False))
         assert restored.format_version == 1
         assert restored.databases["shop"].tables["orders"].sample is None
@@ -109,7 +110,52 @@ class TestFormatV2RoundTrip:
             snapshot_from_json(snapshot_to_json(snapshot))
 
     def test_supported_versions_declared(self) -> None:
-        assert SUPPORTED_FORMAT_VERSIONS == (1, 2)
+        assert SUPPORTED_FORMAT_VERSIONS == (1, 2, 3)
+
+    def test_v3_round_trip_preserves_index_visibility_and_fk_database(self) -> None:
+        table = _table()
+        table.indexes.append(IndexDef("idx_hidden", False, [], visible=False))
+        table.foreign_keys.append(
+            ForeignKeyDef("fk_remote", ["id"], "parent", ["id"], "NO ACTION", "NO ACTION", "archive")
+        )
+        restored = snapshot_from_json(snapshot_to_json(_snapshot_with_table(table, version=3)))
+
+        assert restored.databases["shop"].tables["orders"].indexes[1].visible is False
+        assert restored.databases["shop"].tables["orders"].foreign_keys[0].ref_database == "archive"
+
+    def test_v2_without_new_fields_uses_legacy_defaults(self) -> None:
+        raw = json.loads(snapshot_to_json(_snapshot(with_sample=False, version=3)))
+        raw["format_version"] = 2
+        raw["databases"]["shop"]["tables"]["orders"]["indexes"][0].pop("visible")
+        raw["databases"]["shop"]["tables"]["orders"]["foreign_keys"] = [
+            {
+                "name": "fk_local",
+                "columns": ["id"],
+                "ref_table": "parent",
+                "ref_columns": ["id"],
+                "on_update": "NO ACTION",
+                "on_delete": "NO ACTION",
+            }
+        ]
+
+        restored = snapshot_from_json(json.dumps(raw))
+
+        table = restored.databases["shop"].tables["orders"]
+        assert table.indexes[0].visible is True
+        assert table.foreign_keys[0].ref_database is None
+
+    def test_v3_index_visibility_must_be_boolean(self) -> None:
+        raw = json.loads(snapshot_to_json(_snapshot(with_sample=False, version=3)))
+        raw["databases"]["shop"]["tables"]["orders"]["indexes"][0]["visible"] = "NO"
+
+        with pytest.raises(ValueError, match="visible must be a boolean"):
+            snapshot_from_json(json.dumps(raw))
+
+
+def _snapshot_with_table(table: TableDef, *, version: int) -> Snapshot:
+    snapshot = _snapshot(with_sample=False, version=version)
+    snapshot.databases["shop"].tables["orders"] = table
+    return snapshot
 
 
 class TestSampleValueConversion:
@@ -201,6 +247,13 @@ class TestSampleSqlBuilder:
 class TestReviewRegressions:
     """验证 v2 采样节的结构校验与精度往返。"""
 
+    def test_boolean_format_version_is_rejected(self) -> None:
+        raw = json.loads(snapshot_to_json(_snapshot(with_sample=False)))
+        raw["format_version"] = True
+
+        with pytest.raises(ValueError, match="format_version"):
+            snapshot_from_json(json.dumps(raw))
+
     def test_sample_missing_keys_is_value_error(self) -> None:
         import json as _json
 
@@ -275,6 +328,7 @@ class TestReviewRegressions:
 
         assert json_safe_value(datetime.timedelta(hours=1, microseconds=999999)) == "01:00:00.999999"
         assert json_safe_value(datetime.timedelta(hours=-1)) == "-01:00:00"
+        assert json_safe_value(datetime.timedelta(microseconds=-500000)) == "-00:00:00.500000"
 
     def test_build_sample_sql_excludes_generated_columns(self) -> None:
         from modou.snapshot.model import ColumnDef, IndexDef, IndexPart, TableDef

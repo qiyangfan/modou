@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -16,6 +18,9 @@ ENV_API_KEY = "MOUDO_AI_API_KEY"
 ENV_MODEL = "MOUDO_AI_MODEL"
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
+MAX_REQUEST_BYTES = 1_048_576
+MAX_RESPONSE_BYTES = 1_048_576
+_RETRYABLE_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 Transport = Callable[[str, str, dict[str, Any], float], dict[str, Any]]
 
@@ -77,19 +82,46 @@ def _validate_endpoint(url: str) -> None:
     raise AiCallError(f"AI endpoint must be https or loopback http, got: {url}")
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        _req: urllib.request.Request,
+        _fp: Any,
+        _code: int,
+        _msg: str,
+        _hdrs: Any,
+        _newurl: str,
+    ) -> None:
+        return None
+
+
 def default_transport(url: str, api_key: str, payload: dict[str, Any], timeout: float) -> dict[str, object]:
     """用标准库调用 OpenAI 兼容端点。"""
     _validate_endpoint(url)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(body) > MAX_REQUEST_BYTES:
+        raise AiCallError(f"request exceeds {MAX_REQUEST_BYTES} bytes")
     headers = {"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}
     # 端点已校验:https 或回环 http;request 不携带 scheme,bandit 无从判断。
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310  仅 https/回环
-        body = response.read()
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(request, timeout=timeout) as response:
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise AiCallError(f"response exceeds {MAX_RESPONSE_BYTES} bytes")
     try:
-        return dict(json.loads(body.decode("utf-8")))
+        decoded = json.loads(body.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise AiCallError(f"invalid AI endpoint response: {exc}") from exc
+    if not isinstance(decoded, dict):
+        raise AiCallError("invalid AI endpoint response shape")
+    return decoded
+
+
+def _is_retryable(exc: Exception) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRYABLE_HTTP_STATUSES
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError, http.client.HTTPException, urllib.error.URLError))
 
 
 def complete(
@@ -102,7 +134,7 @@ def complete(
 ) -> str:
     """发送 chat/completions 请求并返回回复文本；失败按 attempts 重试，耗尽后抛 AiCallError。"""
     last_error: AiCallError | None = None
-    for _ in range(max(1, attempts)):
+    for attempt in range(max(1, attempts)):
         try:
             response = transport(
                 config.base_url.rstrip("/") + "/chat/completions",
@@ -110,14 +142,26 @@ def complete(
                 payload,
                 timeout_seconds,
             )
-            content = response["choices"][0]["message"]["content"]
+            try:
+                content = response["choices"][0]["message"]["content"]
+            except (KeyError, IndexError, TypeError) as exc:
+                raise AiCallError("invalid AI endpoint response shape") from exc
             if content is None:
                 raise AiCallError("empty content in AI response")
-            return str(content)
-        except AiCallError as exc:
-            last_error = exc
-        except Exception as exc:  # 传输层任何异常都归入调用失败，由调用方降级
-            last_error = AiCallError(str(exc) or exc.__class__.__name__)
+            if not isinstance(content, str):
+                raise AiCallError("invalid AI endpoint response shape")
+            return content
+        except AiCallError:
+            raise
+        except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                message = f"HTTP {exc.code}: {exc.reason}"
+                exc.close()
+            else:
+                message = str(exc) or exc.__class__.__name__
+            last_error = AiCallError(message)
+            if not _is_retryable(exc) or attempt + 1 >= max(1, attempts):
+                raise last_error from exc
     if last_error is None:  # attempts >= 1 时不可达，仅用于类型收窄
         raise AiCallError("AI call failed without error detail")
     raise last_error

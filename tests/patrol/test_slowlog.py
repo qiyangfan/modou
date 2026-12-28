@@ -92,6 +92,14 @@ class TestParser:
         assert len(entries) == 1
         assert entries[0].statement.startswith("SELECT 2")
 
+    def test_infinite_metric_value_skipped(self) -> None:
+        text = "# Query_time: 1e9999 Rows_sent: 1 Rows_examined: 1\nSET timestamp=1;\nSELECT 1 FROM broken;\n"
+
+        entries, skipped = parse_slowlog(text)
+
+        assert entries == []
+        assert skipped == 1
+
     def test_shared_time_line_5_7_style(self) -> None:
         """老版本同一秒连续条目可能共享/省略 # Time 行：不丢条目。"""
         text = (

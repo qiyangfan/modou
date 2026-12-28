@@ -91,6 +91,14 @@ class TestRulePositiveNegative:
         with pytest.raises(KeyError):
             get_rule("NOPE.001")
 
+    def test_is_true_does_not_hit_is_null_rule(self) -> None:
+        hits = lint_sql_text("SELECT * FROM t WHERE active IS TRUE", "t.sql", RULES)
+        assert "ARG.006" not in {hit.rule_id for hit in hits}
+
+    def test_outer_explicit_projection_ignores_nested_select_star(self) -> None:
+        hits = lint_sql_text("SELECT id FROM orders WHERE EXISTS (SELECT * FROM archived)", "t.sql", RULES)
+        assert "COL.001" not in {hit.rule_id for hit in hits}
+
 
 class TestEngineBehaviors:
     def test_unparsable_statement_recorded_and_audit_continues(self, tmp_path) -> None:

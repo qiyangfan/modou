@@ -72,6 +72,13 @@ class TestNewAndDroppedTables:
         assert result.ddl_statements == []
         assert result.dml_kept == []
 
+    def test_new_database_counts_each_created_table_once(self) -> None:
+        target = _inv(tables={"one": _table("one"), "two": _table("two")})
+
+        result = synthesize({}, {"shop": target}, [])
+
+        assert result.tables_created == 2
+
 
 class TestAlteredTableFaces:
     def _altered(self, previous_table: TableDef, target_table: TableDef) -> list[str]:
@@ -127,6 +134,53 @@ class TestAlteredTableFaces:
         statements = self._altered(target, previous)
         assert "DROP INDEX `idx_name`" in statements[0]
 
+    def test_add_primary_key_uses_alter_add_syntax(self) -> None:
+        previous = _table(indexes=[])
+        target = _table(indexes=[_pk()])
+
+        statements = self._altered(previous, target)
+
+        assert "ADD PRIMARY KEY (`id`)" in statements[0]
+
+    def test_replace_primary_key_uses_alter_add_syntax(self) -> None:
+        previous = _table(indexes=[_pk()])
+        target_pk = IndexDef(
+            name="PRIMARY",
+            unique=True,
+            parts=[IndexPart(seq=1, column="other_id", sub_part=None, direction="A", expression=None)],
+        )
+        target = _table(indexes=[target_pk])
+
+        statements = self._altered(previous, target)
+
+        assert "DROP PRIMARY KEY" in statements[0]
+        assert "ADD PRIMARY KEY (`other_id`)" in statements[0]
+
+    def test_descending_index_part_is_preserved(self) -> None:
+        previous = _table(indexes=[])
+        descending = IndexDef(
+            name="idx_created",
+            unique=False,
+            parts=[IndexPart(seq=1, column="created_at", sub_part=None, direction="D", expression=None)],
+        )
+        target = _table(indexes=[descending])
+
+        statements = self._altered(previous, target)
+
+        assert "ADD KEY `idx_created` (`created_at` DESC)" in statements[0]
+
+    def test_invisible_index_remains_invisible_when_added(self) -> None:
+        invisible = IndexDef(
+            name="idx_hidden",
+            unique=False,
+            parts=[IndexPart(seq=1, column="status", sub_part=None, direction="A", expression=None)],
+            visible=False,
+        )
+
+        statements = self._altered(_table(indexes=[]), _table(indexes=[invisible]))
+
+        assert "ADD KEY `idx_hidden` (`status`) INVISIBLE" in statements[0]
+
     def test_foreign_key_qualified_reference(self) -> None:
         """FK 引用表必须带库名限定（产物执行期无 USE 上下文）。"""
         fk = ForeignKeyDef(
@@ -144,6 +198,23 @@ class TestAlteredTableFaces:
             "ADD CONSTRAINT `fk_parent` FOREIGN KEY (`pid`) REFERENCES `shop`.`parent` (`id`) ON DELETE CASCADE"
             in statements[0]
         )
+
+    def test_cross_database_foreign_key_keeps_target_database(self) -> None:
+        fk = ForeignKeyDef(
+            name="fk_remote",
+            columns=["pid"],
+            ref_table="parent",
+            ref_columns=["id"],
+            on_update="NO ACTION",
+            on_delete="NO ACTION",
+            ref_database="archive",
+        )
+        previous = _table(columns=[_column("id"), _column("pid", "int", ordinal=2)], foreign_keys=[])
+        target = _table(columns=[_column("id"), _column("pid", "int", ordinal=2)], foreign_keys=[fk])
+
+        statements = self._altered(previous, target)
+
+        assert "REFERENCES `archive`.`parent` (`id`)" in statements[0]
 
     def test_check_constraint_add_and_drop(self) -> None:
         check = CheckDef(name="chk_amount", expression="(`amount` >= 0)", enforced="YES")
@@ -181,6 +252,19 @@ class TestObjects:
         result = synthesize({}, {"shop": target}, [])
         assert "CREATE VIEW `shop`.`v_join` AS SELECT 1;" in result.ddl_statements
 
+    def test_view_with_algorithm_and_security_clauses_is_qualified(self) -> None:
+        target = _inv()
+        target.views["v_join"] = ObjectDef(
+            name="v_join",
+            ddl="CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v_join` AS SELECT 1",
+        )
+
+        result = synthesize({}, {"shop": target}, [])
+
+        assert "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `shop`.`v_join` AS SELECT 1;" in (
+            result.ddl_statements
+        )
+
     def test_dropped_object_emits_kind_drop(self) -> None:
         previous = _inv()
         previous.views["v_old"] = ObjectDef(name="v_old", ddl="CREATE VIEW v_old AS SELECT 1")
@@ -205,6 +289,18 @@ class TestObjects:
         result = synthesize({"shop": previous}, {"shop": target}, [])
         assert result.ddl_statements == []
         assert result.objects_changed == 0
+
+    def test_string_literal_whitespace_change_recreates_object(self) -> None:
+        previous = _inv()
+        previous.views["v_join"] = ObjectDef(name="v_join", ddl="CREATE VIEW v_join AS SELECT 'a  b' AS value")
+        target = _inv()
+        target.views["v_join"] = ObjectDef(name="v_join", ddl="CREATE VIEW v_join AS SELECT 'a b' AS value")
+
+        result = synthesize({"shop": previous}, {"shop": target}, [])
+
+        assert result.ddl_statements[0] == "DROP VIEW `shop`.`v_join`;"
+        assert "SELECT 'a b' AS value" in result.ddl_statements[1]
+        assert result.objects_changed == 1
 
 
 class TestStatementCounters:

@@ -287,6 +287,17 @@ def test_pack_version_gate_note_covers_dml(tmp_path: Path) -> None:
     assert result.contains_dml
 
 
+@pytest.mark.parametrize(
+    "statement",
+    ["CALL update_orders();", "/* maintenance */ CALL update_orders();", "-- maintenance\nCALL update_orders();"],
+)
+def test_pack_marks_call_as_possible_data_change(tmp_path: Path, statement: str) -> None:
+    """过程调用可能写数据，验收不能静默当作纯结构变更。"""
+    write_changeset(tmp_path, {"V01__call.sql": statement}, ["V01__call.sql"])
+    result = pack_changeset(tmp_path)
+    assert result.contains_dml
+
+
 def test_pack_rejects_non_utf8_file_as_validation_error(tmp_path: Path) -> None:
     (tmp_path / "V01__a.sql").write_bytes("CREATE TABLE 中文 (id INT);".encode("gbk"))
     (tmp_path / "manifest.txt").write_text("V01__a.sql\n", encoding="utf-8")

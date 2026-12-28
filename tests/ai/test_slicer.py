@@ -8,6 +8,8 @@ from modou.ai.slicer import slice_schema, touched_objects
 from modou.snapshot.model import (
     ColumnDef,
     DatabaseInventory,
+    IndexDef,
+    IndexPart,
     Snapshot,
     SnapshotMeta,
     TableDef,
@@ -106,6 +108,20 @@ class TestSliceSchema:
     def test_entry_shape_is_metadata_only(self) -> None:
         (entry,) = slice_schema(["SELECT * FROM orders"], _snapshot(), default_database="shop", max_chars=1)
         assert set(entry) == {"database", "table", "engine", "columns", "indexes"}
+
+    def test_invisible_index_is_identified_in_schema_context(self) -> None:
+        snapshot = _snapshot()
+        snapshot.databases["shop"].tables["orders"].indexes = [
+            IndexDef("idx_hidden", False, [IndexPart(1, "id", None, "A", None)], visible=False)
+        ]
+
+        entry = next(
+            entry
+            for entry in slice_schema(["SELECT * FROM orders"], snapshot, default_database="shop", max_chars=100000)
+            if entry["table"] == "orders"
+        )
+
+        assert "idx_hidden INVISIBLE" in entry["indexes"][0]
 
     @pytest.mark.parametrize("sql", ["", "   ", ";"])
     def test_blank_statement_is_noop(self, sql: str) -> None:

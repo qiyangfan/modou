@@ -44,6 +44,19 @@ CHECK_REQUIRED_FIELDS = frozenset(
 )
 
 _INVALID_CHECK_REPORT = "Liannu returned invalid JSON report"
+_INVALID_ANALYSIS_ENVELOPE = "Liannu returned invalid analysis envelope"
+
+
+def _is_dict_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _is_name_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
+
+
+def _has_text_fields(value: dict[str, Any], fields: tuple[str, ...]) -> bool:
+    return all(isinstance(value.get(field), str) and value[field].strip() for field in fields)
 
 
 class LiannuInvocationError(Exception):
@@ -81,6 +94,11 @@ class LiannuTextRun:
     returncode: int
     stdout: str
     stderr: str
+
+
+def _require_exit_status(run: LiannuRun | LiannuTextRun, command: str, allowed: tuple[int, ...] = (0,)) -> None:
+    if run.returncode not in allowed:
+        raise LiannuContractError(f"Liannu exit status {run.returncode} with {command} output")
 
 
 def _run_subprocess(
@@ -149,6 +167,7 @@ def validate_check_report(
         and report.get("dialect") == dialect
         and report.get("dialect_tier") == "certified"
         and report.get("dialect_evidence") == "A"
+        and isinstance(verdict, str)
         and verdict in VERDICTS
         and isinstance(report.get("reason"), str)
     ):
@@ -181,22 +200,24 @@ def report_diagnostic(report: dict[str, Any], verdict: str) -> str:
 def validate_analysis_envelope(report: Any, *, dialect: str = "mysql") -> dict[str, Any]:
     """校验 analyze 五键信封：判定报告 + advisory + profile 结构。"""
     if not isinstance(report, dict) or not ANALYSIS_ENVELOPE_KEYS.issubset(report):
-        raise LiannuContractError("Liannu returned invalid analysis envelope")
+        raise LiannuContractError(_INVALID_ANALYSIS_ENVELOPE)
     validate_check_report(report["report"], dialect=dialect, require_pass_single_readonly=False)
     advisory = report["advisory"]
     if (
         not isinstance(advisory, dict)
-        or not isinstance(advisory.get("advisories"), list)
-        or not isinstance(advisory.get("skipped_rules"), list)
+        or not _is_dict_list(advisory.get("advisories"))
+        or not _is_dict_list(advisory.get("skipped_rules"))
+        or not all(_has_text_fields(item, ("rule", "level", "message")) for item in advisory.get("advisories", []))
+        or not all(_has_text_fields(item, ("rule", "missing")) for item in advisory.get("skipped_rules", []))
     ):
-        raise LiannuContractError("Liannu returned invalid analysis envelope")
+        raise LiannuContractError(_INVALID_ANALYSIS_ENVELOPE)
     profile = report["profile"]
     if (
         not isinstance(profile, dict)
-        or not isinstance(profile.get("read_tables"), list)
-        or not isinstance(profile.get("write_tables"), list)
+        or not _is_name_list(profile.get("read_tables"))
+        or not _is_name_list(profile.get("write_tables"))
     ):
-        raise LiannuContractError("Liannu returned invalid analysis envelope")
+        raise LiannuContractError(_INVALID_ANALYSIS_ENVELOPE)
     return report
 
 
@@ -244,8 +265,7 @@ def run_analysis(
         if catalog_path is not None:
             with contextlib.suppress(OSError):
                 os.unlink(catalog_path)
-    if run.returncode not in (0, 1):
-        raise LiannuContractError(f"Liannu exit status {run.returncode} with analyze output")
+    _require_exit_status(run, "analyze", allowed=(0, 1))
     return validate_analysis_envelope(run.report)
 
 
@@ -261,39 +281,42 @@ def run_plan_analysis(
     try:
         with open(fd, "w", encoding="utf-8") as plan_file:
             plan_file.write(plan_payload)
-        return validate_plan_report(
-            run_json(
-                executable,
-                [
-                    "explain",
-                    "--dialect",
-                    "mysql",
-                    "--plan-format",
-                    plan_format,
-                    "--plan-file",
-                    plan_path,
-                    "--source-kind",
-                    "estimated",
-                ],
-                stdin_text="",
-                timeout=timeout,
-            ).report
+        run = run_json(
+            executable,
+            [
+                "explain",
+                "--dialect",
+                "mysql",
+                "--plan-format",
+                plan_format,
+                "--plan-file",
+                plan_path,
+                "--source-kind",
+                "estimated",
+            ],
+            stdin_text="",
+            timeout=timeout,
         )
     finally:
         # 临时文件用完即删；删除失败不影响主流程（失败路径同样尝试清理）
         with contextlib.suppress(OSError):
             os.unlink(plan_path)
+    _require_exit_status(run, "plan analysis")
+    return validate_plan_report(run.report)
 
 
 def validate_plan_report(report: Any) -> dict[str, Any]:
     """校验执行计划分析报告（query-plan-analysis/1）。"""
     if (
         not isinstance(report, dict)
+        or not isinstance(report.get("status"), str)
         or report.get("status") not in PLAN_STATUSES
-        or not isinstance(report.get("findings"), list)
+        or not _is_dict_list(report.get("findings"))
         or not isinstance(report.get("nodes"), list)
     ):
         raise LiannuContractError("Liannu returned invalid plan analysis report")
+    if report["status"] == "ERROR":
+        raise LiannuContractError("Liannu plan analysis returned ERROR status")
     return report
 
 
@@ -316,7 +339,8 @@ def validate_catalog(report: Any) -> dict[str, Any]:
 def run_rules(executable: str, *, timeout: int = LIANNU_TIMEOUT_SECONDS) -> list[dict[str, Any]]:
     """查询权威规则清单（rules --json），供跳过体系校验外部规则 id。"""
     run = run_json(executable, ["rules", "--json"], stdin_text="", timeout=timeout)
-    if not isinstance(run.report, list):
+    _require_exit_status(run, "rules")
+    if not isinstance(run.report, list) or not _is_dict_list(run.report):
         raise LiannuContractError("Liannu returned invalid rules list")
     return run.report
 
@@ -325,11 +349,16 @@ def validate_workload(report: Any) -> dict[str, Any]:
     """校验负载分析报告（workload-analysis/1）：状态与发现/计数结构。"""
     if (
         not isinstance(report, dict)
+        or not isinstance(report.get("status"), str)
         or report.get("status") not in PLAN_STATUSES
-        or not isinstance(report.get("findings"), list)
+        or not _is_dict_list(report.get("findings"))
+        or isinstance(report.get("record_count"), bool)
         or not isinstance(report.get("record_count"), int)
+        or report["record_count"] < 0
     ):
         raise LiannuContractError("Liannu returned invalid workload analysis")
+    if report["status"] == "ERROR":
+        raise LiannuContractError("Liannu workload analysis returned ERROR status")
     return report
 
 
@@ -343,6 +372,7 @@ def run_workload(executable: str, payload: dict[str, Any], *, timeout: int = LIA
     finally:
         with contextlib.suppress(OSError):
             os.unlink(workload_path)
+    _require_exit_status(run, "workload analysis")
     return validate_workload(run.report)
 
 
@@ -398,6 +428,7 @@ def run_fix(
         args += ["--file", file_path]
     args.append("--fix" if write_back else "--fix-dry-run")
     run = run_text(executable, args, timeout=timeout)
+    _require_exit_status(run, "fix")
     stats: list[FixStats] = []
     diff_lines: list[str] = []
     for line in run.stdout.splitlines():

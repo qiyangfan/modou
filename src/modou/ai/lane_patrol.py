@@ -35,7 +35,7 @@ def narrativize(
     signals = summary_json.get("signals") or {}
     if not signals:
         return []
-    user_payload = {"inputs": summary_json.get("inputs") or {}, "signals": signals}
+    user_payload = {"signals": signals}
     # patrol 只接受指向跨信号主题的条目，与 parse_opinions 的白名单语义一致，复用公共解析
     return request_opinions(
         config,

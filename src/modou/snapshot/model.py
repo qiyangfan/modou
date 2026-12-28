@@ -9,9 +9,9 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-FORMAT_VERSION = 2
-# v1 只有结构；v2 增加可选采样数据
-SUPPORTED_FORMAT_VERSIONS = (1, 2)
+FORMAT_VERSION = 3
+# v1 只有结构；v2 增加可选采样数据；v3 补充索引可见性与跨库外键目标
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 3)
 
 
 # 采样方式词汇表（快照 JSON 契约值，勿改拼写）：成功采样按主键升序；
@@ -65,6 +65,7 @@ class IndexDef:
     name: str
     unique: bool
     parts: list[IndexPart] = field(default_factory=list)
+    visible: bool = True
 
 
 @dataclass
@@ -75,6 +76,7 @@ class ForeignKeyDef:
     ref_columns: list[str]
     on_update: str
     on_delete: str
+    ref_database: str | None = None
 
 
 @dataclass
@@ -147,12 +149,18 @@ def snapshot_to_json(snapshot: Snapshot) -> str:
 
 
 def _require_int(value: object, where: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
         raise ValueError(f"snapshot field {where} must be an integer")
     try:
         return int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"snapshot field {where} must be an integer") from exc
+
+
+def _require_bool(value: object, where: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"snapshot field {where} must be a boolean")
+    return value
 
 
 def _require_dict(value: object, where: str) -> dict[str, Any]:
@@ -172,9 +180,14 @@ def snapshot_from_json(text: str) -> Snapshot:
     """反序列化快照 JSON；拒绝不支持的版本或非法字段结构。"""
     raw = json.loads(text)
     raw = _require_dict(raw, "<root>")
-    if raw.get("format_version") not in SUPPORTED_FORMAT_VERSIONS:
+    format_version = raw.get("format_version")
+    if (
+        isinstance(format_version, bool)
+        or not isinstance(format_version, int)
+        or format_version not in SUPPORTED_FORMAT_VERSIONS
+    ):
         raise ValueError(
-            f"unsupported snapshot format_version: {raw.get('format_version')!r} "
+            f"unsupported snapshot format_version: {format_version!r} "
             f"(supported: {', '.join(str(v) for v in SUPPORTED_FORMAT_VERSIONS)})"
         )
     meta = SnapshotMeta(**_require_dict(raw["meta"], "meta"))
@@ -198,6 +211,7 @@ def snapshot_from_json(text: str) -> Snapshot:
                         name=index_raw["name"],
                         unique=index_raw["unique"],
                         parts=[IndexPart(**p) for p in _require_list(index_raw["parts"], parts_where)],
+                        visible=_require_bool(index_raw.get("visible", True), f"{parts_where}.visible"),
                     )
                 )
             foreign_keys = [
@@ -264,7 +278,7 @@ def snapshot_from_json(text: str) -> Snapshot:
             warnings=list(_require_list(db_raw["warnings"], f"databases[{db_name!r}].warnings")),
         )
     return Snapshot(
-        format_version=raw["format_version"],
+        format_version=format_version,
         tool_version=raw["tool_version"],
         captured_at=raw["captured_at"],
         meta=meta,

@@ -34,9 +34,9 @@ modou verify my-changeset/ --baseline before.json --after after.json \
 追加外部规范审核预警(新 `advisory` 类别,级别三档映射,不改变打包成败与退出码;
 存储过程块不送审)。程序不可用时以退出码 2 结束,未配置时行为不变。
 
-数据面证据的成立条件:验收默认只覆盖**结构面**。变更集含 UPDATE/INSERT/DELETE
-而快照未采样行时,verify 会明确提示「数据面未被验收」(不阻塞,退出码不变);
-需要对数据语句做机器验收,请在采集执行前后快照时带上 `--sample-rows`(见第 2 节)。
+数据面证据的成立条件:验收默认只覆盖**结构面**。`verify` 不比较快照样本行,变更集含
+UPDATE/INSERT/DELETE/REPLACE/MERGE 或过程调用时,会提示「数据面未被验收」(不阻塞,退出码不变);
+样本行可供 `compare` 做数据对照,但不会改变 `verify` 的结论。
 
 ```bash
 # 本机浏览器看报告(仅 localhost,只读,无登录)
