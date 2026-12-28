@@ -275,6 +275,7 @@ def verify(
             config=config,
             default_database=default_database,
             allow_legacy_names=allow_legacy_names,
+            packed_sql=outcome.packed_sql,
         )
     )
 

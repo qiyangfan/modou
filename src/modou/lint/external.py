@@ -17,7 +17,7 @@ def external_rule_ids(liannu_bin: str) -> set[str]:
     """查询外部权威规则清单；不可用抛 LiannuLintError（映射退出码 2）。"""
     try:
         rules = liannu.run_rules(liannu_bin)
-    except (liannu.LiannuContractError, liannu.LiannuInvocationError, liannu.LiannuOutputError) as exc:
+    except liannu.LIANNU_UNAVAILABLE as exc:
         raise LiannuLintError(f"external rule list failed: {exc}") from exc
     return {str(item.get("id")) for item in rules if item.get("id")}
 

@@ -15,9 +15,7 @@ import pymysql.connections
 
 from modou.db import quote_ident
 from modou.liannu import (
-    LiannuContractError,
-    LiannuInvocationError,
-    LiannuOutputError,
+    LIANNU_UNAVAILABLE,
     LiannuStructureError,
     check_write_structure,
     plan_format_for_series,
@@ -268,7 +266,7 @@ def _run_external_gates(
                 return [], [f"Liannu preflight failed for statement #{position}: {exc}"]
         try:
             envelope = run_analysis(liannu_bin, analysis.sql)
-        except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+        except LIANNU_UNAVAILABLE as exc:
             return [], [f"Liannu analysis failed for statement #{position}: {exc}"]
         if not analysis.is_select:
             try:
@@ -548,7 +546,7 @@ def _merge_plan_findings(
     """影子基线计划的确定性结构分析：成功返回证据级发现；失败降级披露，不影响实测。"""
     try:
         plan_report = run_plan_analysis(liannu_bin, plan_text, plan_format=external["plan_format"])
-    except (LiannuContractError, LiannuInvocationError, LiannuOutputError) as exc:
+    except LIANNU_UNAVAILABLE as exc:
         external["plan_degraded"].append({"statement": position, "reason": str(exc)})
         return []
     return [

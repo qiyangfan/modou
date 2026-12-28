@@ -24,7 +24,7 @@ from modou.changeset.discovery import (
     DiscoveryResult,
     discover_changeset,
 )
-from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
+from modou.liannu import LIANNU_UNAVAILABLE, run_analysis
 from modou.liannu_advisory import WARNING_LEVEL_MAP
 from modou.replay.parsing import parse_mysql
 from modou.replay.splitter import final_delimiter, split_statements, unwrap_version_conditional
@@ -73,6 +73,13 @@ class StatementWarning:
     message: str  # 人读文本（中文）
 
 
+@dataclass(frozen=True)
+class PackedStatement:
+    source_file: str
+    statement_index: int
+    sql: str
+
+
 @dataclass
 class PackResult:
     packed_sql: str
@@ -81,6 +88,7 @@ class PackResult:
     contains_dml: bool = False  # 变更集含数据语句（verify 数据面证据成立的判定输入，M-004）
     # 外部规范审核披露（opt-in：配置检查程序时才有值）
     external_check: dict[str, Any] | None = None
+    source_statements: tuple[PackedStatement, ...] = ()
 
 
 def pack_changeset(
@@ -101,35 +109,45 @@ def pack_changeset(
     if discovery.errors:
         raise ChangesetValidationError(discovery.errors)
 
-    chunks, warnings, global_index, contains_dml, external_stats = _merge_files_with_warnings(
-        discovery, target_major=target_major, liannu_bin=liannu_bin
-    )
+    merged_result = _merge_files_with_warnings(discovery, target_major=target_major, liannu_bin=liannu_bin)
     # 跳号/legacy 等非阻塞提示并入预警输出
-    warnings.extend(_discovery_warnings(discovery))
+    merged_result.warnings.extend(_discovery_warnings(discovery))
     if liannu_bin is not None:
         # 引擎披露以既有 notice 类别并入（加法可见，报告数组结构不变）
-        warnings.append(_external_disclosure_notice(external_stats))
+        merged_result.warnings.append(_external_disclosure_notice(merged_result.external_stats))
     packed_sql = (
-        _provenance_header(directory, discovery, warnings, global_index) + f"{PREAMBLE_STATEMENT};\n" + "".join(chunks)
+        _provenance_header(directory, discovery, merged_result.warnings, merged_result.global_index)
+        + f"{PREAMBLE_STATEMENT};\n"
+        + "".join(merged_result.chunks)
     )
     return PackResult(
         packed_sql=packed_sql,
-        warnings=warnings,
+        warnings=merged_result.warnings,
         discovery=discovery,
-        contains_dml=contains_dml,
-        external_check=dict(external_stats) if liannu_bin is not None else None,
+        contains_dml=merged_result.contains_dml,
+        source_statements=merged_result.source_statements,
+        external_check=dict(merged_result.external_stats) if liannu_bin is not None else None,
     )
 
 
+@dataclass
+class _MergeOutcome:
+    """逐文件累加的打包中间产物（pack_changeset 内部聚合，避免长元组按位解包）。"""
+
+    chunks: list[str]
+    warnings: list[StatementWarning]
+    global_index: int
+    contains_dml: bool
+    external_stats: dict[str, Any]
+    source_statements: tuple[PackedStatement, ...]
+
+
 def _merge_files_with_warnings(
-    discovery: DiscoveryResult,
-    *,
-    target_major: str,
-    liannu_bin: str | None,
-) -> tuple[list[str], list[StatementWarning], int, bool, dict[str, Any]]:
+    discovery: DiscoveryResult, *, target_major: str, liannu_bin: str | None
+) -> _MergeOutcome:
     """逐文件累加打包产物并产出预警；任一文件边界粘连即抛 ChangesetValidationError。
 
-    返回（分文件内容块, 预警, 全局语句序号, 是否含 DML, 外部审核统计）。
+    同一文件内容只切分一次，预警、来源语句与边界校验共用同一份语句序列。
     """
     chunks: list[str] = []
     warnings: list[StatementWarning] = []
@@ -137,6 +155,7 @@ def _merge_files_with_warnings(
     merged = ""  # 逐文件累加产物，用于校验合并后语句边界不漂移
     expected_total = 0
     contains_dml = False
+    source_statements: list[PackedStatement] = []
     external_stats = {"engine_version": None, "statements_checked": 0, "advisory_hits": 0, "skipped_statements": 0}
     # 粘连归因到最近一个有语句的文件，空文件不是根因。
     last_nonempty_item: ChangeFile | None = None
@@ -147,19 +166,26 @@ def _merge_files_with_warnings(
             # 文件不可读或非 UTF-8 时按校验错误报告。
             raise ChangesetValidationError([f"cannot read {item.filename}: {exc}"]) from exc
         chunks.append(f"-- ===== {item.filename} =====\n{content.rstrip()}\n")
-        file_warnings, file_dml = _analyze_file(item, content, start_index=global_index + 1, target_major=target_major)
+        file_statements = split_statements(content)
+        file_warnings, file_dml = _analyze_file(
+            item, file_statements, start_index=global_index + 1, target_major=target_major
+        )
         warnings.extend(file_warnings)
         contains_dml = contains_dml or file_dml
         if liannu_bin is not None:
             _external_file_advisory(
                 item,
-                content,
+                file_statements,
                 start_index=global_index + 1,
                 stats=external_stats,
                 liannu_bin=liannu_bin,
                 warnings=warnings,
             )
-        file_count = len(split_statements(content))
+        source_statements.extend(
+            PackedStatement(item.filename, global_index + offset, statement)
+            for offset, statement in enumerate(file_statements, start=1)
+        )
+        file_count = len(file_statements)
         global_index += file_count
         expected_total += file_count
         merged = "".join(chunks)
@@ -184,7 +210,14 @@ def _merge_files_with_warnings(
             )
         if file_count > 0:
             last_nonempty_item = item
-    return chunks, warnings, global_index, contains_dml, external_stats
+    return _MergeOutcome(
+        chunks=chunks,
+        warnings=warnings,
+        global_index=global_index,
+        contains_dml=contains_dml,
+        external_stats=external_stats,
+        source_statements=tuple(source_statements),
+    )
 
 
 def _external_disclosure_notice(stats: dict[str, Any]) -> StatementWarning:
@@ -205,7 +238,7 @@ def _external_disclosure_notice(stats: dict[str, Any]) -> StatementWarning:
 
 def _external_file_advisory(
     item: ChangeFile,
-    content: str,
+    statements: list[str],
     *,
     start_index: int,
     stats: dict[str, Any],
@@ -219,7 +252,7 @@ def _external_file_advisory(
     eligible: list[str] = []
     eligible_offsets: list[int] = []
     eligible_gates: list[int | None] = []
-    for offset, statement in enumerate(split_statements(content)):
+    for offset, statement in enumerate(statements):
         upper = statement.strip().upper()
         if upper.startswith(_ROUTINE_STATEMENT_PREFIXES):
             stats["skipped_statements"] += 1
@@ -236,7 +269,7 @@ def _external_file_advisory(
         return
     try:
         envelope = run_analysis(liannu_bin, ";\n".join(eligible))
-    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+    except LIANNU_UNAVAILABLE as exc:
         raise LiannuPackError(f"external advisory failed: {exc}") from exc
     stats["engine_version"] = envelope["report"].get("engine_version")
     stats["statements_checked"] += len(eligible)
@@ -310,12 +343,12 @@ def split_packed(packed_sql: str) -> list[str]:
 
 
 def _analyze_file(
-    item: ChangeFile, content: str, *, start_index: int, target_major: str
+    item: ChangeFile, statements: list[str], *, start_index: int, target_major: str
 ) -> tuple[list[StatementWarning], bool]:
     """逐语句预警；同时返回本文件是否含数据语句（M-004 数据面证据判定输入）。"""
     warnings: list[StatementWarning] = []
     contains_dml = False
-    for offset, statement in enumerate(split_statements(content)):
+    for offset, statement in enumerate(statements):
         index = start_index + offset
         statement_warnings, is_dml = _analyze_statement(item.filename, index, statement, target_major)
         warnings.extend(statement_warnings)

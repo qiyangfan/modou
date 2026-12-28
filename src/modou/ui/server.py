@@ -6,6 +6,7 @@ import json
 import threading
 import urllib.parse
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -144,6 +145,166 @@ def _validate_report_fields(raw: dict[str, Any], kind: str, version: int, path: 
                 else expected_type.__name__
             )
             raise ReportLoadError(f"report {path} field {field!r} must be {name}")
+    _validate_rendered_collections(raw, kind, path)
+
+
+def _validate_list_value(value: Any, field: str, path: Path, item_type: type[Any] | None = None) -> list[Any]:
+    if not isinstance(value, list):
+        raise ReportLoadError(f"report {path} field {field!r} must be a list")
+    if item_type is not None:
+        for index, item in enumerate(value):
+            if not isinstance(item, item_type):
+                # 错误路径与嵌套字段同一约定：字段名内携带元素索引，便于定位损坏条目
+                indexed = f"{field}[{index}]"
+                raise ReportLoadError(f"report {path} field {indexed!r} must contain only {item_type.__name__} values")
+    return value
+
+
+@dataclass(frozen=True)
+class _NestedSpec:
+    """对象列表内嵌套集合的形状规格：string_lists 键必须是字符串列表，nested_objects 键必须是对象列表。"""
+
+    string_lists: tuple[str, ...] = ()
+    nested_objects: tuple[str, ...] = ()
+
+
+_EMPTY_SPEC = _NestedSpec()
+# 结论对象规格：结构面（verify/patrol_drift/compare 同构）与数据面（compare/merge data）
+_CONCLUSION_SPEC = _NestedSpec(string_lists=("dimensions",), nested_objects=("details",))
+_DATA_FINDING_SPEC = _NestedSpec(nested_objects=("details",))
+# optimize 语句对象：发现与建议均为对象列表
+_STATEMENT_SPEC = _NestedSpec(nested_objects=("findings", "suggestions"))
+
+
+def _validate_object_list_value(value: Any, field: str, path: Path, spec: _NestedSpec = _EMPTY_SPEC) -> None:
+    for index, item in enumerate(_validate_list_value(value, field, path, dict)):
+        item_field = f"{field}[{index}]"
+        for nested in spec.string_lists:
+            if nested in item:
+                _validate_list_value(item[nested], f"{item_field}.{nested}", path, str)
+        for nested in spec.nested_objects:
+            if nested in item:
+                _validate_object_list_value(item[nested], f"{item_field}.{nested}", path)
+
+
+def _validate_optional_object_list(
+    container: dict[str, Any], key: str, field: str, path: Path, spec: _NestedSpec = _EMPTY_SPEC
+) -> None:
+    if key in container:
+        _validate_object_list_value(container[key], field, path, spec)
+
+
+def _validate_grouped_objects(
+    container: dict[str, Any], key: str, field: str, path: Path, spec: _NestedSpec = _EMPTY_SPEC
+) -> None:
+    groups = container.get(key)
+    if groups is None:
+        return
+    if not isinstance(groups, dict):
+        raise ReportLoadError(f"report {path} field {field!r} must be an object")
+    for group, items in groups.items():
+        _validate_object_list_value(items, f"{field}.{group}", path, spec)
+
+
+def _validate_grouped_databases(raw: dict[str, Any], path: Path) -> None:
+    """结构面结论分组（verify/patrol_drift/compare 同构）：dimensions 字符串列表 + details 对象列表。"""
+    _validate_grouped_objects(raw, "databases", "databases", path, _CONCLUSION_SPEC)
+
+
+def _validate_verify_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_optional_object_list(raw, "pack_warnings", "pack_warnings", path)
+    _validate_grouped_databases(raw, path)
+
+
+def _validate_compare_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_grouped_databases(raw, path)
+    _validate_grouped_objects(raw, "data", "data", path, _DATA_FINDING_SPEC)
+
+
+def _validate_lint_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_object_list_value(raw["hits"], "hits", path)
+
+
+def _validate_unused_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_object_list_value(raw["usages"], "usages", path)
+    _validate_object_list_value(raw["redundancies"], "redundancies", path)
+
+
+def _validate_slowlog_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_object_list_value(raw["top"], "top", path)
+
+
+def _validate_patrol_summary_collections(raw: dict[str, Any], path: Path) -> None:
+    for signal, collection in (("drift", "objects"), ("unused", "items"), ("slowlog", "top")):
+        section = raw["signals"].get(signal)
+        if section is not None:
+            if not isinstance(section, dict):
+                raise ReportLoadError(f"report {path} field 'signals.{signal}' must be an object")
+            _validate_optional_object_list(section, collection, f"signals.{signal}.{collection}", path)
+
+
+def _validate_optimize_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_optional_object_list(raw["evidence_env"], "tables", "evidence_env.tables", path)
+    for database, group in raw["databases"].items():
+        _validate_optimize_group(database, group, path)
+
+
+def _validate_merge_collections(raw: dict[str, Any], path: Path) -> None:
+    _validate_object_list_value(raw["filtered_dml"], "filtered_dml", path)
+    _validate_merge_findings(raw, path)
+
+
+# 每种报告的集合校验规则单点注册（表驱动）；无集合规则的类型不注册即跳过。
+_COLLECTION_VALIDATORS: dict[str, Callable[[dict[str, Any], Path], None]] = {
+    "verify": _validate_verify_collections,
+    "patrol_drift": _validate_grouped_databases,
+    "compare": _validate_compare_collections,
+    "lint": _validate_lint_collections,
+    "patrol_unused_indexes": _validate_unused_collections,
+    "patrol_slowlog": _validate_slowlog_collections,
+    "patrol_summary": _validate_patrol_summary_collections,
+    "optimize": _validate_optimize_collections,
+    "merge": _validate_merge_collections,
+}
+
+
+def _validate_rendered_collections(raw: dict[str, Any], kind: str, path: Path) -> None:
+    """按报告类型校验集合字段元素形状；一种报告的规则在注册表单点维护。"""
+    validator = _COLLECTION_VALIDATORS.get(kind)
+    if validator is not None:
+        validator(raw, path)
+
+
+def _validate_optimize_group(database: str, group: Any, path: Path) -> None:
+    """optimize 单库分组：statements 逐语句校验发现/建议/基线/实证行集合。"""
+    field = f"databases.{database}"
+    if not isinstance(group, dict):
+        raise ReportLoadError(f"report {path} field {field!r} must be an object")
+    statements = group.get("statements", [])
+    _validate_object_list_value(statements, f"{field}.statements", path, _STATEMENT_SPEC)
+    for index, statement in enumerate(statements):
+        baseline = statement.get("baseline")
+        if isinstance(baseline, dict):
+            _validate_optional_object_list(baseline, "tables", f"{field}.statements[{index}].baseline.tables", path)
+        for suggestion_index, suggestion in enumerate(statement.get("suggestions", [])):
+            for key in ("rows_before", "rows_after", "side_effects"):
+                _validate_optional_object_list(
+                    suggestion,
+                    key,
+                    f"{field}.statements[{index}].suggestions[{suggestion_index}].{key}",
+                    path,
+                )
+
+
+def _validate_merge_findings(raw: dict[str, Any], path: Path) -> None:
+    """merge 验证门槛 findings：无 compare 结论（findings 缺席/null）时跳过。"""
+    findings = raw["verification"].get("findings")
+    if findings is None:
+        return
+    if not isinstance(findings, dict):
+        raise ReportLoadError(f"report {path} field 'verification.findings' must be an object")
+    _validate_grouped_objects(findings, "databases", "verification.findings.databases", path, _CONCLUSION_SPEC)
+    _validate_grouped_objects(findings, "data", "verification.findings.data", path, _DATA_FINDING_SPEC)
 
 
 def _is_legacy_verify_report(raw: dict[str, Any]) -> bool:

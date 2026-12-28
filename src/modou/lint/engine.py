@@ -14,7 +14,7 @@ import sqlglot
 import sqlglot.errors
 import sqlglot.expressions as exp
 
-from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_analysis
+from modou.liannu import LIANNU_UNAVAILABLE, run_analysis
 from modou.liannu_advisory import (
     EXTERNAL_LEVEL_MAP,
     advisory_engine_version,
@@ -137,7 +137,7 @@ def _external_advisory(
     """对单个文件运行外部规范审核并并入命中；依赖缺位的规则按跳过披露。"""
     try:
         envelope = run_analysis(liannu_bin, text, catalog=catalog)
-    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+    except LIANNU_UNAVAILABLE as exc:
         raise LiannuLintError(f"external advisory failed: {exc}") from exc
     result.engine_version = advisory_engine_version(envelope)
     statements = split_statements(text)

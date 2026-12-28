@@ -387,6 +387,7 @@ class TestEvidenceAlignment:
 
         class FakeOutcome:
             exit_code = 1
+            packed_sql = "SET NAMES utf8mb4;\nSELECT 1;"
             report_json: ClassVar[dict] = {"report_version": 1, "exit_code": 1, "databases": {"shop": []}}
 
         monkeypatch.setattr("modou.server.run_verify", lambda *args, **_: FakeOutcome())

@@ -48,6 +48,7 @@ def attribute_findings(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     default_database: str | None = None,
     allow_legacy_names: bool = False,
+    packed_sql: str | None = None,
 ) -> list[AiOpinion]:
     """对验收报告的差异结论做归因；零差异零调用，失败降级不阻塞报告。"""
     facts = _extract_facts(report_json)
@@ -55,7 +56,11 @@ def attribute_findings(
         return []
     conclusion_subjects, conclusions, replay_error = facts
     try:
-        packed = pack_changeset(Path(changeset_dir), allow_legacy_names=allow_legacy_names).packed_sql
+        packed = (
+            packed_sql
+            if packed_sql is not None
+            else pack_changeset(Path(changeset_dir), allow_legacy_names=allow_legacy_names).packed_sql
+        )
         statements = [
             {"subject": f"#{index}", "sql": statement} for index, statement in enumerate(split_packed(packed), start=1)
         ]

@@ -396,16 +396,7 @@ def _introspect_databases(conn: Connection) -> dict[str, DatabaseInventory]:
 
 def _collect_dml(pack: PackResult) -> list[tuple[str, int, str]]:
     """按文件归集全部语句（含非 DML），全局序号与 pack 预警序号同源。"""
-    refs: list[tuple[str, int, str]] = []
-    if pack.discovery is None:
-        return refs
-    index = 0
-    for item in pack.discovery.items:
-        content = item.path.read_text(encoding="utf-8")
-        for statement in split_statements(content):
-            index += 1
-            refs.append((item.filename, index, statement))
-    return refs
+    return [(item.source_file, item.statement_index, item.sql) for item in pack.source_statements]
 
 
 def _replay_error_text(stage: str, error: ReplayError) -> str:

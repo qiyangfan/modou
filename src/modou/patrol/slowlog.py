@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from modou.liannu import LiannuContractError, LiannuInvocationError, LiannuOutputError, run_workload
+from modou.liannu import LIANNU_UNAVAILABLE, run_workload
 from modou.patrol.fingerprint import fingerprint
 
 _HEADER_TIME = re.compile(r"^# Time:\s*(.+)$")
@@ -273,7 +273,7 @@ def analyze_workload(report: SlowlogReport, *, liannu_bin: str) -> dict[str, Any
     payload, truncated = workload_input_from_report(report)
     try:
         analysis = run_workload(liannu_bin, payload)
-    except (LiannuInvocationError, LiannuOutputError, LiannuContractError) as exc:
+    except LIANNU_UNAVAILABLE as exc:
         raise LiannuWorkloadError(f"workload analysis failed: {exc}") from exc
     return {
         "analysis": analysis,

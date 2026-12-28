@@ -331,3 +331,42 @@ def test_pack_accepts_delimiter_block_with_reset(tmp_path: Path) -> None:
     )
     result = pack_changeset(tmp_path)
     assert len(split_packed(result.packed_sql)) == 2
+
+
+def test_pack_source_statements_align_with_packed_split(tmp_path: Path) -> None:
+    """来源语句与产物切分同源：跨文件全局序号连续，语句与 split_packed 一致。"""
+    write_changeset(
+        tmp_path,
+        {
+            "V01__a.sql": "CREATE TABLE a(id INT);",
+            "V02__b.sql": "CREATE TABLE b(id INT);\nALTER TABLE b ADD COLUMN c INT;",
+            "V03__empty.sql": "",
+        },
+        ["V01__a.sql", "V02__b.sql", "V03__empty.sql"],
+    )
+    result = pack_changeset(tmp_path)
+    refs = [(s.source_file, s.statement_index, s.sql) for s in result.source_statements]
+    assert refs == [
+        ("V01__a.sql", 1, "CREATE TABLE a(id INT)"),
+        ("V02__b.sql", 2, "CREATE TABLE b(id INT)"),
+        ("V02__b.sql", 3, "ALTER TABLE b ADD COLUMN c INT"),
+    ]
+    # 与产物切分同长且逐条后缀对应（产物侧每文件首语句携带来源横幅注释）：
+    # 预警序号、回放序号与来源语句共用同一口径
+    packed_split = split_packed(result.packed_sql)
+    assert len(packed_split) == len(refs)
+    assert [index for _, index, _ in refs] == list(range(1, len(refs) + 1))
+    assert all(p.endswith(sql) for p, (_, _, sql) in zip(packed_split, refs, strict=True))
+
+
+def test_pack_source_statements_keeps_routine_block_whole(tmp_path: Path) -> None:
+    """DELIMITER 块在来源语句中仍是一条语句，序号与产物切分对齐。"""
+    write_changeset(
+        tmp_path,
+        {"V01__proc.sql": "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\n"},
+        ["V01__proc.sql"],
+    )
+    result = pack_changeset(tmp_path)
+    assert len(result.source_statements) == 1
+    assert result.source_statements[0].statement_index == 1
+    assert result.source_statements[0].sql == split_packed(result.packed_sql)[0]

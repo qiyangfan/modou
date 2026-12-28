@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import modou.merge.pipeline as pipeline_module
+from modou.changeset.pack import PackResult, pack_changeset
 from modou.db import MysqlParams
 from modou.equivalence import TableRows
 from modou.merge.pipeline import run_merge
@@ -377,6 +378,22 @@ class TestSeeds:
 
 
 class TestFilteredDmlInReport:
+    def test_collect_dml_reads_pack_source_statements(self, tmp_path: Path) -> None:
+        """DML 归集直接取打包来源语句：全局序号与 pack 预警同源，不再重读盘重切分。"""
+        directory = tmp_path / "cs3"
+        directory.mkdir()
+        (directory / "V01__a.sql").write_text("CREATE TABLE a(id INT);\nUPDATE t SET x = 1;\n", encoding="utf-8")
+        (directory / "V02__b.sql").write_text("DELETE FROM t;", encoding="utf-8")
+        (directory / "manifest.txt").write_text("V01__a.sql\nV02__b.sql\n", encoding="utf-8")
+        pack = pack_changeset(directory)
+        assert pipeline_module._collect_dml(pack) == [
+            ("V01__a.sql", 1, "CREATE TABLE a(id INT)"),
+            ("V01__a.sql", 2, "UPDATE t SET x = 1"),
+            ("V02__b.sql", 3, "DELETE FROM t"),
+        ]
+        # 无发现结果的裸 PackResult（如 MCP 平价桩）：归集为空
+        assert pipeline_module._collect_dml(PackResult(packed_sql="")) == []
+
     def test_filtered_dml_reported(self, tmp_path: Path, patched: dict, monkeypatch) -> None:
         _patch_introspect(monkeypatch, [P0, P1, P1])
         directory = tmp_path / "cs2"

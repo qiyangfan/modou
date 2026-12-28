@@ -262,6 +262,7 @@ class TestVerifyAiAttribution:
         # 退出码 1 的场景由集成测试覆盖，这里用桩造确定性结论
         class FakeOutcome:
             exit_code = 1
+            packed_sql = "SET NAMES utf8mb4;\nSELECT 1;"
             report_json: ClassVar[dict] = {
                 "report_version": 1,
                 "exit_code": 1,

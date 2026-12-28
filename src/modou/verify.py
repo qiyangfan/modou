@@ -47,6 +47,7 @@ class VerifyInputError(Exception):
 class VerifyOutcome:
     report: VerifyReport
     report_json: dict[str, Any]
+    packed_sql: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -273,4 +274,8 @@ def _outcome(
         pack_warnings=pack.warnings if pack else [],
         databases=databases or {},
     )
-    return VerifyOutcome(report=report, report_json=report_to_json(report))
+    return VerifyOutcome(
+        report=report,
+        report_json=report_to_json(report),
+        packed_sql=pack.packed_sql if pack is not None else None,
+    )

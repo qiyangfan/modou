@@ -116,6 +116,163 @@ class TestLoadReport:
         assert report.kind == "verify"
         assert report.version == 1
 
+    def test_populated_collections_accept_kernel_shapes(self, tmp_path) -> None:
+        """九种报告的集合字段按内核真实形状填充时必须全部可加载（UI 不拒绝自家产物）。"""
+        conclusion = {
+            "object_type": "table",
+            "object_name": "orders",
+            "kind": "wrong_execution",
+            "dimensions": ["columns"],
+            "details": [{"dimension": "columns", "path": "columns.remark", "expected": "-", "actual": "varchar(10)"}],
+        }
+        cases = {
+            "verify.json": {
+                **VERIFY_OK,
+                "pack_warnings": [
+                    {
+                        "source_file": "V01__a.sql",
+                        "statement_index": 1,
+                        "kind": "notice",
+                        "level": "info",
+                        "message": "跳号",
+                    }
+                ],
+                "databases": {"shop": [conclusion]},
+            },
+            "drift.json": {
+                **DRIFT_OK,
+                "databases": {
+                    "shop": [
+                        {
+                            "object_type": "table",
+                            "object_name": "orders",
+                            "category": "changed",
+                            "dimensions": ["columns"],
+                            "details": [{"path": "columns.remark", "expected": "-", "actual": "varchar(10)"}],
+                        }
+                    ]
+                },
+            },
+            "compare.json": {
+                **COMPARE_OK,
+                "databases": {"shop": [conclusion]},
+                "data": {
+                    "shop": [
+                        {
+                            "table": "orders",
+                            "scope": "full",
+                            "anchor": "primary_key",
+                            "rows_left": 1,
+                            "rows_right": 2,
+                            "added": 0,
+                            "removed": 1,
+                            "changed": 0,
+                            "truncated": False,
+                            "details": [{"anchor": 1, "side": "left"}],
+                            "note": "",
+                        }
+                    ]
+                },
+            },
+            "lint.json": {
+                **LINT_OK,
+                "hits": [
+                    {"rule_id": "R1", "level": "error", "file": "a.sql", "line": 1, "message": "m", "suggestion": ""}
+                ],
+            },
+            "unused.json": {
+                **UNUSED_OK,
+                "usages": [{"database": "shop", "table": "t", "index_name": "idx", "status": "confirmed_unused"}],
+                "redundancies": [{"database": "shop", "table": "t", "redundant_index": "a", "dominant_index": "b"}],
+            },
+            "slowlog.json": {
+                **SLOWLOG_OK,
+                "top": [{"fingerprint": "fp", "count": 3, "query_time_total": 1.5, "rows_examined_total": 9}],
+            },
+            "summary.json": {
+                **SUMMARY_OK,
+                "signals": {
+                    "drift": {
+                        "exit_code": 1,
+                        "added": 1,
+                        "removed": 0,
+                        "changed": 0,
+                        "objects": [{"database": "shop"}],
+                    },
+                    "unused": {"exit_code": 0, "items": [{"database": "shop", "table": "t"}]},
+                    "slowlog": {"exit_code": 0, "top": [{"fingerprint": "fp", "count": 1}]},
+                },
+            },
+            "optimize.json": {
+                **OPTIMIZE_OK,
+                "evidence_env": {"note": "n", "tables": [{"database": "shop", "table": "orders"}]},
+                "databases": {
+                    "shop": {
+                        "statements": [
+                            {
+                                "index": 1,
+                                "sql": "SELECT 1",
+                                "baseline": {"cost": 1.0, "tables": [{"table": "orders", "access": "ALL"}]},
+                                "findings": [{"message": "全表扫描", "source": "rule"}],
+                                "suggestions": [
+                                    {
+                                        "source": "rule",
+                                        "kind": "index",
+                                        "content": "ADD INDEX",
+                                        "status": "measured",
+                                        "rows_before": [{"table": "orders", "rows": 10}],
+                                        "rows_after": [{"table": "orders", "rows": 2}],
+                                        "side_effects": [{"kind": "write", "message": "写放大"}],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            },
+            "merge.json": {
+                **MERGE_OK,
+                "filtered_dml": [
+                    {"source_file": "V01__a.sql", "statement_index": 1, "sql": "DELETE", "reason": "retired_table"}
+                ],
+                "verification": {
+                    "passed": False,
+                    "structure_differences": 1,
+                    "data_differences": 0,
+                    "findings": {
+                        "databases": {"shop": [conclusion]},
+                        "data": {"shop": [{"table": "orders", "details": [{"anchor": 1}]}]},
+                    },
+                },
+            },
+        }
+        for name, payload in cases.items():
+            report = load_report(_write_report(tmp_path, name, payload))
+            assert report.kind == payload["report_kind"], name
+
+    def test_legacy_verify_with_populated_collections_loads(self, tmp_path) -> None:
+        """冻结版 verify（无 report_kind）携带完整集合时仍须可读。"""
+        legacy = {
+            k: v
+            for k, v in {
+                **VERIFY_OK,
+                "databases": {
+                    "shop": [
+                        {
+                            "object_type": "table",
+                            "object_name": "orders",
+                            "kind": "missing_execution",
+                            "dimensions": [],
+                            "details": [],
+                        }
+                    ]
+                },
+            }.items()
+            if k != "report_kind"
+        }
+        report = load_report(_write_report(tmp_path, "legacy.json", legacy))
+        assert report.kind == "verify"
+
     def test_legacy_verify_without_report_kind_loads(self, tmp_path) -> None:
         """冻结的 v1 verify 报告没有 report_kind，仍须可读。"""
         legacy = {k: v for k, v in VERIFY_OK.items() if k != "report_kind"}
@@ -312,3 +469,80 @@ class TestReviewRegressions:
         # ::1 不在白名单，显式拒绝
         with pytest.raises(UiBindError, match="loopback"):
             run_ui([], bind="::1", open_browser=False)
+
+
+class TestRenderedCollectionValidation:
+    """渲染前集合校验：集合元素形状损坏时报错并指名嵌套字段（输入错误 → 退出码 2）。"""
+
+    def test_verify_dimensions_items_must_be_strings(self, tmp_path) -> None:
+        payload = {
+            **VERIFY_OK,
+            "databases": {
+                "shop": [{"object_type": "table", "object_name": "orders", "dimensions": [1], "details": []}]
+            },
+        }
+        with pytest.raises(ReportLoadError, match=r"field 'databases\.shop\[0\]\.dimensions\[0\]'"):
+            load_report(_write_report(tmp_path, "v.json", payload))
+
+    def test_verify_database_group_must_be_list_of_objects(self, tmp_path) -> None:
+        with pytest.raises(ReportLoadError, match=r"field 'databases\.shop' must be a list"):
+            load_report(_write_report(tmp_path, "v.json", {**VERIFY_OK, "databases": {"shop": {}}}))
+        with pytest.raises(ReportLoadError, match=r"field 'databases\.shop\[0\]' must contain only dict"):
+            load_report(_write_report(tmp_path, "v2.json", {**VERIFY_OK, "databases": {"shop": ["x"]}}))
+
+    def test_verify_pack_warnings_rejected_when_not_object_list(self, tmp_path) -> None:
+        with pytest.raises(ReportLoadError, match=r"field 'pack_warnings' must be a list"):
+            load_report(_write_report(tmp_path, "v.json", {**VERIFY_OK, "pack_warnings": {"k": 1}}))
+        with pytest.raises(ReportLoadError, match=r"field 'pack_warnings\[0\]' must contain only dict"):
+            load_report(_write_report(tmp_path, "v2.json", {**VERIFY_OK, "pack_warnings": ["boom"]}))
+
+    def test_compare_data_details_items_must_be_objects(self, tmp_path) -> None:
+        payload = {**COMPARE_OK, "data": {"shop": [{"table": "orders", "details": ["bad"]}]}}
+        with pytest.raises(ReportLoadError, match=r"field 'data\.shop\[0\]\.details\[0\]'"):
+            load_report(_write_report(tmp_path, "c.json", payload))
+
+    def test_lint_hits_items_must_be_objects(self, tmp_path) -> None:
+        with pytest.raises(ReportLoadError, match=r"field 'hits\[0\]' must contain only dict"):
+            load_report(_write_report(tmp_path, "l.json", {**LINT_OK, "hits": [1]}))
+
+    def test_slowlog_top_items_must_be_objects(self, tmp_path) -> None:
+        with pytest.raises(ReportLoadError, match=r"field 'top\[0\]' must contain only dict"):
+            load_report(_write_report(tmp_path, "s.json", {**SLOWLOG_OK, "top": [1]}))
+
+    def test_summary_signal_collections_validated(self, tmp_path) -> None:
+        payload = {**SUMMARY_OK, "signals": {"drift": {"exit_code": 1, "objects": [{"database": "shop"}, 2]}}}
+        with pytest.raises(ReportLoadError, match=r"field 'signals\.drift\.objects\[1\]'"):
+            load_report(_write_report(tmp_path, "sum.json", payload))
+        bad_section = {**SUMMARY_OK, "signals": {"drift": []}}
+        with pytest.raises(ReportLoadError, match=r"field 'signals\.drift' must be an object"):
+            load_report(_write_report(tmp_path, "sum2.json", bad_section))
+
+    def test_optimize_statement_collections_validated(self, tmp_path) -> None:
+        base = {
+            "shop": {
+                "statements": [{"index": 1, "sql": "SELECT 1", "suggestions": [{"kind": "index", "rows_before": "x"}]}]
+            }
+        }
+        with pytest.raises(
+            ReportLoadError, match=r"field 'databases\.shop\.statements\[0\]\.suggestions\[0\]\.rows_before'"
+        ):
+            load_report(_write_report(tmp_path, "o.json", {**OPTIMIZE_OK, "databases": base}))
+        bad_statements = {"shop": {"statements": {"index": 1}}}
+        with pytest.raises(ReportLoadError, match=r"field 'databases\.shop\.statements' must be a list"):
+            load_report(_write_report(tmp_path, "o2.json", {**OPTIMIZE_OK, "databases": bad_statements}))
+        bad_group = {"shop": []}
+        with pytest.raises(ReportLoadError, match=r"field 'databases\.shop' must be an object"):
+            load_report(_write_report(tmp_path, "o3.json", {**OPTIMIZE_OK, "databases": bad_group}))
+
+    def test_merge_collections_validated(self, tmp_path) -> None:
+        with pytest.raises(ReportLoadError, match=r"field 'filtered_dml\[0\]' must contain only dict"):
+            load_report(_write_report(tmp_path, "m.json", {**MERGE_OK, "filtered_dml": [1]}))
+        findings = {"databases": {"shop": [{"object_name": "orders", "dimensions": [None], "details": []}]}}
+        payload = {**MERGE_OK, "verification": {"passed": False, "findings": findings}}
+        with pytest.raises(
+            ReportLoadError, match=r"field 'verification\.findings\.databases\.shop\[0\]\.dimensions\[0\]'"
+        ):
+            load_report(_write_report(tmp_path, "m2.json", payload))
+        bad_findings = {"data": "not-a-group"}
+        with pytest.raises(ReportLoadError, match=r"field 'verification\.findings\.data' must be an object"):
+            load_report(_write_report(tmp_path, "m3.json", {**MERGE_OK, "verification": {"findings": bad_findings}}))
