@@ -58,7 +58,7 @@ modou snapshot capture --dsn mysql://user:pass@host:3306 -d 库名 \
 modou optimize slow-sql.sql --baseline baseline.json --default-database 库名
 ```
 
-可选地，在启动影子库前用本机 Liannu CLI（contract 2.x）做安全预检与证据增强：
+可选地，在启动影子库前用本机 Liannu CLI（SQL 报告契约 2.x/3.x）做安全预检与证据增强：
 
 ```bash
 modou optimize slow-sql.sql --baseline baseline.json --default-database 库名 \

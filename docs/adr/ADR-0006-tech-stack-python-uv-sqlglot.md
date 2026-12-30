@@ -28,6 +28,10 @@
 
 ## 修订记录
 
+- **2026-12-30：适配 Liannu 4.0.0 报告契约**。共享 CLI 适配层接受 SQL 报告契约
+  2.x 与 3.x：2.x 保留 `dialect_tier=certified` 校验，3.x 按 `dialect_evidence`
+  校验且不要求已移除的 `dialect_tier`。Liannu 仍由用户显式指定本地 CLI，不新增
+  Python 依赖或网络行为。
 - **2026-12-22：Liannu 3.0.0 全面接入优化车道（正式扩大 2026-12-14 边界）**。
   sqlglot 仍是 Modou 内核唯一的 SQL 解析依赖——Liannu 保持外部 CLI 子进程形态
   （十入口对同一输入逐字节一致，CLI 面无信息损失），不进 Python 依赖树。

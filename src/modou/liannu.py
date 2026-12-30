@@ -5,7 +5,7 @@
 stdin、无 shell、有界超时）、JSON 契约校验（fail-closed）、错误分类
 （环境不可用 / 输出不可解析 / 契约不符 / 明确拦截 / 结构不满足）。
 
-契约口径：`contract_version` 只锁主版本 2，必需字段做子集校验；新增可选字段
+契约口径：`contract_version` 支持主版本 2 与 3，必需字段做子集校验；新增可选字段
 （如 3.0.0 的 resolved / catalog_digest）对本层不可见。任何契约不符都按
 「检查无法完成」处理，方向永远倒向安全一侧。
 """
@@ -25,6 +25,8 @@ LIANNU_TIMEOUT_SECONDS = 5
 
 VERDICTS = frozenset({"PASS", "BLOCKED", "ERROR"})
 PLAN_STATUSES = frozenset({"PASS", "BLOCKED", "ERROR"})
+SUPPORTED_REPORT_MAJORS = frozenset({"2", "3"})
+DIALECT_EVIDENCE = frozenset({"A", "B"})
 ANALYSIS_ENVELOPE_KEYS = frozenset({"report", "semantic", "advisory", "lineage", "profile"})
 
 CHECK_REQUIRED_FIELDS = frozenset(
@@ -32,7 +34,6 @@ CHECK_REQUIRED_FIELDS = frozenset(
         "contract_version",
         "engine_version",
         "dialect",
-        "dialect_tier",
         "dialect_evidence",
         "statement_count",
         "statements",
@@ -153,20 +154,21 @@ def validate_check_report(
     dialect: str = "mysql",
     require_pass_single_readonly: bool = False,
 ) -> dict[str, Any]:
-    """校验判定报告（report/2.0.0）：契约主版本、方言档位与结构字段。"""
+    """校验判定报告（report/2.x、3.x）：契约主版本、方言证据与结构字段。"""
     if not isinstance(report, dict) or not CHECK_REQUIRED_FIELDS.issubset(report):
         raise LiannuContractError(_INVALID_CHECK_REPORT)
     statement_count = report.get("statement_count")
     statements = report.get("statements")
     verdict = report.get("verdict")
     contract_version = report.get("contract_version")
+    contract_major = contract_version.split(".", maxsplit=1)[0] if isinstance(contract_version, str) else ""
     if not (
-        isinstance(contract_version, str)
-        and contract_version.split(".", maxsplit=1)[0] == "2"
+        contract_major in SUPPORTED_REPORT_MAJORS
         and isinstance(report.get("engine_version"), str)
         and report.get("dialect") == dialect
-        and report.get("dialect_tier") == "certified"
-        and report.get("dialect_evidence") == "A"
+        and (contract_major != "2" or report.get("dialect_tier") == "certified")
+        and isinstance(report.get("dialect_evidence"), str)
+        and report["dialect_evidence"] in DIALECT_EVIDENCE
         and isinstance(verdict, str)
         and verdict in VERDICTS
         and isinstance(report.get("reason"), str)

@@ -120,6 +120,21 @@ def test_verify_changeset_validation_error_exit_two(tmp_path: Path) -> None:
     assert "changeset validation failed" in result.output
 
 
+def test_liannu_help_documents_report_contracts_by_lane() -> None:
+    for args in (
+        ["pack", "--help"],
+        ["lint", "--help"],
+        ["optimize", "--help"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0
+        assert "2.x/3.x" in result.output
+
+    patrol = runner.invoke(app, ["patrol", "slowlog", "--help"])
+    assert patrol.exit_code == 0
+    assert "workload-analysis/1" in patrol.output
+
+
 def test_pack_invalid_target_major_exit_two(tmp_path: Path) -> None:
     changeset = make_changeset(tmp_path / "cs", {"V01__a.sql": "SELECT 1;"}, ["V01__a.sql"])
     result = runner.invoke(app, ["pack", str(changeset), "--target-major", "9.0"])

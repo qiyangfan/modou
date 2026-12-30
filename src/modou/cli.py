@@ -134,7 +134,7 @@ def pack(
         None,
         "--liannu-bin",
         help=(
-            "Optional Liannu executable (contract 2.x): adds advisory findings as warnings "
+            "Optional Liannu executable (SQL report contract 2.x/3.x): adds advisory findings as warnings "
             "(local process; no DB, no network; does not change pack success or exit code)."
         ),
     ),
@@ -436,7 +436,7 @@ def optimize(
         None,
         "--liannu-bin",
         help=(
-            "Optional Liannu executable (contract 2.x): SELECT readonly gate, write-structure "
+            "Optional Liannu executable (SQL report contract 2.x/3.x): SELECT readonly gate, write-structure "
             "gate, advisory findings and shadow EXPLAIN plan analysis."
         ),
     ),
@@ -488,7 +488,7 @@ def lint(
         None,
         "--liannu-bin",
         help=(
-            "Optional Liannu executable (contract 2.x): adds its advisory rules as an external "
+            "Optional Liannu executable (SQL report contract 2.x/3.x): adds its advisory rules as an external "
             "rule source (local process; no DB, no network)."
         ),
     ),
@@ -772,7 +772,7 @@ def patrol_slowlog(
         None,
         "--liannu-bin",
         help=(
-            "Optional Liannu executable (contract 2.x): deterministic workload analysis on the "
+            "Optional Liannu executable (workload-analysis/1): deterministic workload analysis on the "
             "aggregated fingerprints (local process; no DB, no network)."
         ),
     ),

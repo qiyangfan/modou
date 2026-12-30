@@ -10,7 +10,7 @@
 
 ## 外部规则源（opt-in）
 
-配置 `--liannu-bin`（Liannu CLI，contract 2.x）后，lint 追加外部规范审核作为第二
+配置 `--liannu-bin`（Liannu CLI，SQL 报告契约 2.x/3.x）后，lint 追加外部规范审核作为第二
 规则源：217 条规则（SEM/DDL/PERF/STY/ANA/CNT 七包；MIG 迁移包引擎默认停用且 CLI
 暂无启用开关），同为本地确定性进程——零数据库、零容器、零网络。级别三档映射
 error→error / warning→warning / hint→info；外部规则 ID（如 `SEM.001`）原样保留，

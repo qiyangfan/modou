@@ -34,13 +34,14 @@ def _check_report(
     statement_count: int = 1,
     readonly: bool = False,
     engine: str = "3.0.0",
+    dialect_evidence: str = "A",
 ) -> dict[str, object]:
-    return {
+    report: dict[str, object] = {
         "contract_version": contract,
         "engine_version": engine,
         "dialect": dialect,
         "dialect_tier": "certified",
-        "dialect_evidence": "A",
+        "dialect_evidence": dialect_evidence,
         "statement_count": statement_count,
         "statements": [
             {"index": i, "kind": "query" if readonly else "update", "readonly": readonly}
@@ -51,6 +52,9 @@ def _check_report(
         "reason": "reason",
         "findings": [],
     }
+    if contract.startswith("3."):
+        report.pop("dialect_tier")
+    return report
 
 
 def _envelope(
@@ -144,6 +148,13 @@ def test_valid_check_report_passes() -> None:
     assert report["verdict"] == "PASS"
 
 
+@pytest.mark.parametrize("contract", ["2.0.0", "3.0.0"])
+@pytest.mark.parametrize("evidence", ["A", "B"])
+def test_supported_check_report_contracts_pass(contract: str, evidence: str) -> None:
+    report = validate_check_report(_check_report("PASS", readonly=True, contract=contract, dialect_evidence=evidence))
+    assert report["contract_version"] == contract
+
+
 def test_check_report_unknown_extra_fields_allowed() -> None:
     report = _check_report("PASS", readonly=True)
     report["resolved"] = {"tables": []}  # 3.0.0 新增字段对既有校验不可见
@@ -154,7 +165,7 @@ def test_check_report_unknown_extra_fields_allowed() -> None:
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"contract": "3.0.0-single"},  # 主版本非 2
+        {"contract": "4.0.0"},
         {"dialect": "postgres"},
         {"statement_count": 2},
     ],
@@ -162,6 +173,27 @@ def test_check_report_unknown_extra_fields_allowed() -> None:
 def test_check_report_contract_violations_fail_closed(kwargs: dict[str, object]) -> None:
     with pytest.raises(LiannuContractError, match="invalid JSON report"):
         validate_check_report(_check_report("PASS", readonly=True, **kwargs), require_pass_single_readonly=True)
+
+
+def test_check_report_version_two_requires_dialect_tier() -> None:
+    report = _check_report("PASS", readonly=True)
+    del report["dialect_tier"]
+
+    with pytest.raises(LiannuContractError, match="invalid JSON report"):
+        validate_check_report(report)
+
+
+@pytest.mark.parametrize("evidence", ["C", "", "a"])
+def test_check_report_rejects_unsupported_dialect_evidence(evidence: str) -> None:
+    with pytest.raises(LiannuContractError, match="invalid JSON report"):
+        validate_check_report(_check_report("PASS", readonly=True, contract="3.0.0", dialect_evidence=evidence))
+
+
+def test_check_report_version_three_does_not_require_dialect_tier() -> None:
+    report = _check_report("PASS", readonly=True, contract="3.0.0")
+
+    assert "dialect_tier" not in report
+    assert validate_check_report(report)["contract_version"] == "3.0.0"
 
 
 def test_check_report_pass_with_multiple_statements_fails() -> None:
