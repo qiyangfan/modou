@@ -31,7 +31,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "dependency-cruiser": "^18.9.1",
     "eslint": "^10.17.0",
-    "jscpd": "^5.4.3",
+    "jscpd": "^5.4.4",
     "jsdom": "^31.3.0",
     "knip": "^6.57.0",
     "markdownlint-cli2": "^0.25.0",
